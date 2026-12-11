@@ -1,5 +1,8 @@
 import cn.netpure.app.model.ScanModels;
 import cn.netpure.app.probe.ProbeParsers;
+import cn.netpure.app.scoring.ScoringEngine;
+import cn.netpure.app.storage.HistoryCodec;
+import cn.netpure.app.storage.ReportFormatter;
 import cn.netpure.app.util.MiniJson;
 
 import java.util.ArrayList;
@@ -149,11 +152,198 @@ public class NetPureUnitTest {
         assertTrue(claude405.reachable && !claude405.geoBlocked, "Claude 405 is reachable");
     }
 
+    private static ScanModels.ScanReport buildSampleDisguisedOsakaReport() {
+        ScanModels.ScanReport r = new ScanModels.ScanReport();
+        r.id = "scan-1";
+        r.timestampMs = 1797000000000L;
+        r.nodeNote = "测试大阪节点";
+
+        r.egress.primaryIp = "128.22.151.26";
+        r.egress.primaryIpType = "IPv4";
+        r.egress.countryCode = "JP";
+        r.egress.countryName = "Japan";
+        r.egress.region = "Osaka";
+        r.egress.city = "Osaka";
+        r.egress.asn = "AS17511 OPTAGE Inc.";
+        r.egress.company = "K&K Corporation Ltd.";
+        r.egress.hostname = "h128-22-151-26.ablenetvps.ne.jp";
+        r.egress.colo = "KIX";
+        r.egress.consistencyStatus = "UNIFIED";
+        r.egress.consistencyLabel = "全局统一出口";
+
+        r.purity.targetIp = "128.22.151.26";
+        r.purity.ipApiOk = true;
+        r.purity.hasAnyCoreEvidence = true;
+        r.purity.hosting = false;
+        r.purity.proxy = false;
+        r.purity.isp = "OPTAGE Inc.";
+        r.purity.org = "OPTAGE Inc.";
+        r.purity.asn = "AS17511 OPTAGE Inc.";
+        r.purity.ptrHostname = "h128-22-151-26.ablenetvps.ne.jp";
+        r.purity.matchedPtrKeywords.addAll(ProbeParsers.matchVpsPtrKeywords(r.purity.ptrHostname));
+        r.purity.companyName = "K&K Corporation Ltd.";
+        r.purity.companyAsnMismatch = true;
+        r.purity.dnsblChecked = 5;
+        r.purity.dnsblHits = 0;
+
+        r.dns.ednsOk = true;
+        r.dns.dnsIp = "123.151.122.34";
+        r.dns.dnsGeo = "China - ASN for TIANJIN Provincial Net of CT";
+        r.dns.dnsCountryCode = "CN";
+        r.dns.fakeIpDetected = true;
+        r.dns.fakeIpSample = "172.19.0.28";
+        r.dns.leakStatus = "LEAK";
+        r.dns.leakLabel = "检测到 DNS 泄漏";
+
+        r.latency.totalCount = 3;
+        r.latency.minMs = 1400;
+        r.latency.avgMs = 1620;
+        r.latency.maxMs = 1900;
+        r.latency.jitterMs = 500;
+        r.latency.colo = "KIX";
+
+        r.deviceEnv.vpnActive = true;
+        r.deviceEnv.timezoneId = "Asia/Shanghai";
+        r.deviceEnv.localeTag = "zh-CN";
+        r.deviceEnv.simCountryIso = "cn";
+        r.deviceEnv.envMismatch = true;
+        r.deviceEnv.mismatchNotes.add("时区 Asia/Shanghai 与出口 JP 不一致");
+        ScanModels.LocalIpv6Info v6 = new ScanModels.LocalIpv6Info();
+        v6.ifaceName = "rmnet_data7";
+        v6.address = "240e:428:542a:60fd:c8a4:c6ff:fe3e:67c0";
+        v6.resolvedLocation = "中国 天津市 中国电信";
+        v6.resolvedCountryCode = "CN";
+        r.deviceEnv.localIpv6List.add(v6);
+
+        ScanModels.AiServiceResult claude = new ScanModels.AiServiceResult();
+        claude.serviceName = "Claude";
+        claude.webReachable = true;
+        claude.webHttpCode = 200;
+        claude.apiReachable = true;
+        claude.apiHttpCode = 405;
+        claude.traceIp = "128.22.151.26";
+        claude.traceLoc = "JP";
+        claude.traceColo = "KIX";
+        r.aiServices.add(claude);
+
+        ScanModels.AiServiceResult gpt = new ScanModels.AiServiceResult();
+        gpt.serviceName = "GPT";
+        gpt.webReachable = true;
+        gpt.webHttpCode = 200;
+        gpt.apiReachable = true;
+        gpt.apiHttpCode = 401;
+        gpt.traceIp = "128.22.151.26";
+        gpt.traceLoc = "JP";
+        gpt.traceColo = "KIX";
+        r.aiServices.add(gpt);
+
+        ScanModels.AiServiceResult gemini = new ScanModels.AiServiceResult();
+        gemini.serviceName = "Gemini";
+        gemini.webReachable = true;
+        gemini.webHttpCode = 200;
+        gemini.apiReachable = true;
+        gemini.apiHttpCode = 403;
+        r.aiServices.add(gemini);
+
+        return r;
+    }
+
+    private static void testScoringDegradationAndAiSplitRouting() {
+        ScanModels.ScanReport disguised = buildSampleDisguisedOsakaReport();
+        ScoringEngine.evaluate(disguised);
+        assertTrue(disguised.purityScore != null, "disguised node scored");
+        assertTrue(disguised.purityScore < 65 && disguised.purityScore >= 30, "disguised node penalized properly: " + disguised.purityScore);
+        assertEquals("伪装家宽 (VPS)", disguised.nodeArchetype, "archetype detects disguised VPS");
+        assertEquals("MED", disguised.sharedRiskLevel, "shared risk MED");
+        assertTrue(disguised.aiServices.get(0).score < disguised.aiServices.get(1).score, "Claude stricter than GPT");
+        assertTrue(disguised.aiServices.get(1).score < disguised.aiServices.get(2).score, "GPT stricter than Gemini");
+
+        // Review Focus #2: Primary exit HK + Claude split-routed to clean US IP
+        ScanModels.ScanReport split = new ScanModels.ScanReport();
+        split.egress.primaryIp = "1.2.3.4";
+        split.egress.primaryIpType = "IPv4";
+        split.egress.countryCode = "HK";
+        split.purity.targetIp = "1.2.3.4";
+        split.purity.hasAnyCoreEvidence = true;
+        split.purity.dnsblChecked = 5;
+        split.dns.leakStatus = "CLEAN";
+        split.latency.totalCount = 3;
+        split.latency.avgMs = 180;
+
+        ScanModels.AiServiceResult claudeSplit = new ScanModels.AiServiceResult();
+        claudeSplit.serviceName = "Claude";
+        claudeSplit.webReachable = true;
+        claudeSplit.webHttpCode = 200;
+        claudeSplit.apiReachable = true;
+        claudeSplit.apiHttpCode = 405;
+        claudeSplit.traceIp = "23.45.67.89";
+        claudeSplit.traceLoc = "US";
+        claudeSplit.splitPurity = new ScanModels.PurityResult();
+        claudeSplit.splitPurity.targetIp = "23.45.67.89";
+        claudeSplit.splitPurity.hasAnyCoreEvidence = true;
+        claudeSplit.splitPurity.dnsblChecked = 5;
+        split.aiServices.add(claudeSplit);
+
+        ScoringEngine.evaluate(split);
+        assertTrue(claudeSplit.isSplitRouted, "Claude marked split routed");
+        assertTrue(claudeSplit.score >= 85, "Split-routed clean US Claude not blocked by HK main exit: " + claudeSplit.score);
+
+        // Review Focus #3: Core PurityProbe all failed -> null score ("--")
+        ScanModels.ScanReport noEvidence = new ScanModels.ScanReport();
+        noEvidence.egress.primaryIp = "9.9.9.9";
+        noEvidence.egress.primaryIpType = "IPv4";
+        noEvidence.purity.targetIp = "9.9.9.9";
+        noEvidence.purity.hasAnyCoreEvidence = false;
+        ScoringEngine.evaluate(noEvidence);
+        assertEquals(null, noEvidence.purityScore, "no core purity evidence yields null score");
+        assertEquals("数据不足", noEvidence.purityGrade, "no evidence grade");
+
+        // Review Focus #4: IPv6-only egress capped at 85
+        ScanModels.ScanReport v6Only = new ScanModels.ScanReport();
+        v6Only.egress.primaryIp = "2001:db8::1";
+        v6Only.egress.primaryIpType = "IPv6";
+        v6Only.egress.countryCode = "JP";
+        v6Only.purity.targetIp = "2001:db8::1";
+        v6Only.purity.skippedIpv6Only = true;
+        v6Only.latency.totalCount = 3;
+        v6Only.latency.avgMs = 150;
+        ScoringEngine.evaluate(v6Only);
+        assertTrue(v6Only.purityScore != null && v6Only.purityScore <= 85, "IPv6-only score capped at 85");
+        assertTrue(v6Only.purityGrade.contains("IPv6"), "IPv6-only grade marked");
+    }
+
+    private static void testHistoryCodecAndReportMasking() {
+        ScanModels.ScanReport r = buildSampleDisguisedOsakaReport();
+        ScoringEngine.evaluate(r);
+
+        List<ScanModels.ScanReport> list = Arrays.asList(r);
+        String json = HistoryCodec.toJson(list);
+        List<ScanModels.ScanReport> decoded = HistoryCodec.fromJson(json);
+        assertEquals(1, decoded.size(), "history decoded count");
+        ScanModels.ScanReport d = decoded.get(0);
+        assertEquals("测试大阪节点", d.nodeNote, "nodeNote preserved");
+        assertEquals("128.22.151.26", d.egress.primaryIp, "egress primaryIp preserved");
+        assertEquals(r.purityScore, d.purityScore, "purityScore preserved");
+        assertEquals(3, d.aiServices.size(), "aiServices preserved");
+        assertEquals("240e:428:542a:60fd:c8a4:c6ff:fe3e:67c0", d.deviceEnv.localIpv6List.get(0).address, "local IPv6 preserved");
+
+        String masked = ReportFormatter.formatReport(r, true);
+        assertTrue(!masked.contains("128.22.151.26"), "masked report hides full IPv4");
+        assertTrue(masked.contains("128.22.*.*"), "masked report shows masked IPv4");
+        assertTrue(!masked.contains("c8a4:c6ff:fe3e:67c0"), "masked report hides local IPv6 suffix");
+
+        String full = ReportFormatter.formatReport(r, false);
+        assertTrue(full.contains("128.22.151.26"), "full report contains exact IPv4");
+        assertTrue(full.contains("240e:428:542a:60fd:c8a4:c6ff:fe3e:67c0"), "full report contains exact local IPv6");
+    }
+
     public static void main(String[] args) {
         testMiniJsonRoundTrip();
         testScanModelsDefaults();
         testParsersRealPayloads();
         testEgressDomesticFallbackAndAiClassifiers();
+        testScoringDegradationAndAiSplitRouting();
+        testHistoryCodecAndReportMasking();
         System.out.println("ALL TESTS PASSED (" + passed + " assertions)");
     }
 }
