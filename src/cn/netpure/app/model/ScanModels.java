@@ -86,6 +86,25 @@ public final class ScanModels {
         public List<DnsblItem> dnsblItems = new ArrayList<>();
         public int dnsblHits;
         public int dnsblChecked;
+        // Web anti-abuse & fraud risk sources (v1.1.0)
+        public boolean ippureOk;
+        public int ippureFraudScore = -1; // 0..100, -1 unknown
+        public boolean ippureResidential;
+        public boolean ippureBroadcast;
+        public boolean proxyCheckOk;
+        public boolean proxyCheckProxy;
+        public String proxyCheckType = "";
+        public int proxyCheckRisk = -1; // 0..100, -1 unknown
+        public int proxyCheckDevicesIp;
+        public int proxyCheckDevicesSubnet;
+        public boolean blackboxOk;
+        public boolean blackboxFlagged;
+        public boolean sfsOk;
+        public boolean sfsAppears;
+        public int sfsFrequency;
+        public boolean googleCheckOk;
+        public boolean googleBlocked;
+        public String googleStatusNote = "";
         public boolean hasAnyCoreEvidence;
     }
 

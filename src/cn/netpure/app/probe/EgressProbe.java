@@ -50,11 +50,6 @@ public final class EgressProbe {
             return ProbeParsers.parseBilibiliZone(r.body, r.ttfbMs);
         });
         tasks.add(() -> {
-            HttpUtil.Response r = HttpUtil.get("https://r.inews.qq.com/api/ip2city", 5000, 6000, false);
-            if (!r.isOk()) return fail("腾讯 ip2city", "CN", r);
-            return ProbeParsers.parseQqIp2City(r.body, r.ttfbMs);
-        });
-        tasks.add(() -> {
             HttpUtil.Response r = HttpUtil.get("https://api6.ipify.org?format=json", 3500, 4000, false);
             if (!r.isOk()) return fail("api6.ipify.org", "IPV6", r);
             return ProbeParsers.parseIpifyV6(r.body, r.ttfbMs);

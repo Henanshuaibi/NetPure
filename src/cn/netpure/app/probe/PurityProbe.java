@@ -41,7 +41,8 @@ public final class PurityProbe {
         res.targetIp = targetIp.trim();
         res.skippedIpv6Only = ipv6Only || res.targetIp.contains(":");
 
-        if (egressHint != null && res.targetIp.equals(egressHint.primaryIp)) {
+        boolean isPrimaryExit = (egressHint != null && res.targetIp.equals(egressHint.primaryIp));
+        if (isPrimaryExit) {
             res.companyName = egressHint.company;
             if (!egressHint.hostname.isEmpty()) {
                 res.ptrHostname = egressHint.hostname;
@@ -65,7 +66,61 @@ public final class PurityProbe {
             return null;
         });
 
-        // 2. RDAP authoritative allocation
+        // 2. ProxyCheck v2 (VPN/Proxy/Risk 0-100 & active devices count)
+        tasks.add(() -> {
+            HttpUtil.Response r = HttpUtil.get(
+                    "https://proxycheck.io/v2/" + res.targetIp + "?vpn=1&asn=1&risk=1",
+                    timeoutMs, timeoutMs, false);
+            if (r.isOk()) {
+                ProbeParsers.parseProxyCheck(r.body, res.targetIp, res);
+            }
+            return null;
+        });
+
+        // 3. IPInfo Blackbox public proxy/abuse flag
+        tasks.add(() -> {
+            HttpUtil.Response r = HttpUtil.get(
+                    "https://blackbox.ipinfo.app/lookup/" + res.targetIp,
+                    timeoutMs, timeoutMs, false);
+            if (r.isOk()) {
+                ProbeParsers.parseBlackbox(r.body, res);
+            }
+            return null;
+        });
+
+        // 4. StopForumSpam public web-abuse frequency
+        tasks.add(() -> {
+            HttpUtil.Response r = HttpUtil.get(
+                    "https://api.stopforumspam.org/api?ip=" + res.targetIp + "&json",
+                    timeoutMs, timeoutMs, false);
+            if (r.isOk()) {
+                ProbeParsers.parseStopForumSpam(r.body, res);
+            }
+            return null;
+        });
+
+        // 5. Primary exit live probes: IPPure fraudScore + Google Search 429/Sorry risk probe
+        if (isPrimaryExit) {
+            tasks.add(() -> {
+                HttpUtil.Response r = HttpUtil.get("https://my.ippure.com/v1/info", timeoutMs, timeoutMs, false);
+                if (r.isOk()) {
+                    ProbeParsers.parseIpPure(r.body, res);
+                }
+                return null;
+            });
+            tasks.add(() -> {
+                HttpUtil.Response r = HttpUtil.getNoRedirect(
+                        "https://www.google.com/search?q=netpure+test",
+                        timeoutMs, timeoutMs,
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36");
+                if (r.code > 0) {
+                    ProbeParsers.classifyGoogleSearchRisk(r.code, r.finalUrl, r.body, res);
+                }
+                return null;
+            });
+        }
+
+        // 6. RDAP authoritative allocation
         tasks.add(() -> {
             HttpUtil.Response r = HttpUtil.get("https://rdap.org/ip/" + res.targetIp, timeoutMs, timeoutMs, false);
             if (r.isOk()) {

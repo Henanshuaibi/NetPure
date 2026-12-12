@@ -88,8 +88,28 @@ public final class ReportFormatter {
         sb.append('\n');
 
         ScanModels.PurityResult pu = r.purity;
-        sb.append("[IP 纯净度与黑名单明细]\n");
+        sb.append("[IP 纯净度、反滥用与黑名单明细]\n");
         sb.append("- 目标 IP: ").append(displayIp(pu.targetIp, masked)).append('\n');
+        if (pu.ippureOk) {
+            sb.append("- IPPure 欺诈分: ").append(pu.ippureFraudScore).append("/100")
+                    .append(" (住宅=").append(pu.ippureResidential)
+                    .append(", 广播=").append(pu.ippureBroadcast).append(")\n");
+        }
+        if (pu.proxyCheckOk) {
+            sb.append("- ProxyCheck v2: proxy=").append(pu.proxyCheckProxy)
+                    .append(", type=").append(pu.proxyCheckType)
+                    .append(", risk=").append(pu.proxyCheckRisk).append("/100")
+                    .append(", 观测活跃设备(IP/段)=").append(pu.proxyCheckDevicesIp).append('/').append(pu.proxyCheckDevicesSubnet).append('\n');
+        }
+        if (pu.blackboxOk) {
+            sb.append("- IPInfo Blackbox: ").append(pu.blackboxFlagged ? "Y (命中公开代理/滥用)" : "N (干净)").append('\n');
+        }
+        if (pu.sfsOk) {
+            sb.append("- StopForumSpam: ").append(pu.sfsAppears ? ("命中 频次=" + pu.sfsFrequency) : "0 命中 (干净)").append('\n');
+        }
+        if (pu.googleCheckOk) {
+            sb.append("- Google Search 实测: ").append(pu.googleStatusNote).append('\n');
+        }
         sb.append("- ip-api 标记: proxy=").append(pu.proxy).append(", hosting=").append(pu.hosting).append(", mobile=").append(pu.mobile).append('\n');
         if (!pu.ptrHostname.isEmpty()) {
             sb.append("- PTR 反向解析: ").append(masked ? maskPtr(pu.ptrHostname) : pu.ptrHostname);

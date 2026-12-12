@@ -53,6 +53,25 @@ public final class CompareDialog {
                 ReportFormatter.riskLabel(b.sharedRiskLevel),
                 Integer.compare(riskRank(b.sharedRiskLevel), riskRank(a.sharedRiskLevel)), false, dp);
 
+        int fA = a.purity.ippureOk ? a.purity.ippureFraudScore : 999;
+        int fB = b.purity.ippureOk ? b.purity.ippureFraudScore : 999;
+        addRow(ctx, root, "IPPure 欺诈分",
+                a.purity.ippureOk ? a.purity.ippureFraudScore + "/100" : "--",
+                b.purity.ippureOk ? b.purity.ippureFraudScore + "/100" : "--",
+                Integer.compare(fB, fA), false, dp);
+
+        int pA = a.purity.proxyCheckOk ? a.purity.proxyCheckRisk : 999;
+        int pB = b.purity.proxyCheckOk ? b.purity.proxyCheckRisk : 999;
+        addRow(ctx, root, "ProxyCheck 风险",
+                a.purity.proxyCheckOk ? (a.purity.proxyCheckRisk + " (" + (a.purity.proxyCheckProxy ? "代理" : "干净") + ")") : "--",
+                b.purity.proxyCheckOk ? (b.purity.proxyCheckRisk + " (" + (b.purity.proxyCheckProxy ? "代理" : "干净") + ")") : "--",
+                Integer.compare(pB, pA), false, dp);
+
+        addRow(ctx, root, "Google 实测",
+                a.purity.googleCheckOk ? (a.purity.googleBlocked ? "429拦截" : "放行") : "--",
+                b.purity.googleCheckOk ? (b.purity.googleBlocked ? "429拦截" : "放行") : "--",
+                Boolean.compare(b.purity.googleBlocked, a.purity.googleBlocked), false, dp);
+
         addRow(ctx, root, "DNSBL 命中",
                 a.purity.dnsblHits + "/" + a.purity.dnsblChecked,
                 b.purity.dnsblHits + "/" + b.purity.dnsblChecked,

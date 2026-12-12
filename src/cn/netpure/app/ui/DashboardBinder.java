@@ -120,11 +120,11 @@ public final class DashboardBinder {
         content.addView(buildDiagnosisCard());
         content.addView(buildControlBar(initialResolveLocalV6));
 
-        purityCard = addModuleCard(content, "IP 纯净度与共享风险");
+        purityCard = addModuleCard(content, "IP 纯净度、风控欺诈分与共享风险");
         dnsCard = addModuleCard(content, "DNS 泄漏与 Fake-IP 体检");
         egressCard = addModuleCard(content, "多源出口与分流一致性");
         latencyCard = addModuleCard(content, "延迟、抖动与连接稳定性");
-        deviceCard = addModuleCard(content, "手机本机端侧环境体检");
+        deviceCard = addModuleCard(content, "手机端侧环境参考（不扣网络分）");
         aiDetailCard = addModuleCard(content, "AI 端点技术参数明细");
 
         scrollView.addView(content);
@@ -597,12 +597,44 @@ public final class DashboardBinder {
         } else if (pu.skippedIpv6Only) {
             purityCard.summaryTv.setText("纯 IPv6 出口 (" + pu.targetIp + ")，已跳过 IPv4 黑名单检测");
         } else {
-            purityCard.summaryTv.setText("DNSBL 命中 " + pu.dnsblHits + "/" + pu.dnsblChecked
-                    + " · proxy=" + pu.proxy + " · hosting=" + pu.hosting
-                    + (pu.matchedPtrKeywords.isEmpty() ? "" : " · 命中机房词 " + pu.matchedPtrKeywords)
-                    + (pu.companyAsnMismatch ? " · 租用段偏离" : ""));
+            StringBuilder pSum = new StringBuilder();
+            if (pu.ippureOk) pSum.append("IPPure 欺诈分 ").append(pu.ippureFraudScore).append("/100");
+            if (pu.proxyCheckOk) {
+                if (pSum.length() > 0) pSum.append(" · ");
+                pSum.append("ProxyCheck 风险 ").append(pu.proxyCheckRisk).append(" (")
+                        .append(pu.proxyCheckProxy ? "代理" : pu.proxyCheckType).append(')');
+            }
+            if (pu.googleCheckOk) {
+                if (pSum.length() > 0) pSum.append(" · ");
+                pSum.append(pu.googleBlocked ? "Google 拦截" : "Google 放行");
+            }
+            if (pSum.length() > 0) pSum.append(" · ");
+            pSum.append("DNSBL ").append(pu.dnsblHits).append('/').append(pu.dnsblChecked);
+            purityCard.summaryTv.setText(pSum.toString());
         }
         purityCard.detailBox.removeAllViews();
+        if (pu.ippureOk) {
+            int ic = pu.ippureFraudScore >= 50 ? 0xFFEF4444 : (pu.ippureFraudScore >= 20 ? 0xFFF59E0B : 0xFF10B981);
+            addDetailLine(purityCard.detailBox, "IPPure 欺诈分: " + pu.ippureFraudScore + "/100 · 住宅="
+                    + pu.ippureResidential + " · 广播=" + pu.ippureBroadcast, ic);
+        }
+        if (pu.proxyCheckOk) {
+            int pc = (pu.proxyCheckProxy || pu.proxyCheckRisk >= 50) ? 0xFFEF4444 : (pu.proxyCheckRisk >= 20 ? 0xFFF59E0B : 0xFF10B981);
+            addDetailLine(purityCard.detailBox, "ProxyCheck v2: proxy=" + pu.proxyCheckProxy + " · type=" + pu.proxyCheckType
+                    + " · risk=" + pu.proxyCheckRisk + "/100 · 活跃设备(IP/段)=" + pu.proxyCheckDevicesIp + "/" + pu.proxyCheckDevicesSubnet, pc);
+        }
+        if (pu.blackboxOk) {
+            addDetailLine(purityCard.detailBox, "IPInfo Blackbox: " + (pu.blackboxFlagged ? "Y（命中代理/滥用库）" : "N（未命中）"),
+                    pu.blackboxFlagged ? 0xFFEF4444 : 0xFF10B981);
+        }
+        if (pu.sfsOk) {
+            addDetailLine(purityCard.detailBox, "StopForumSpam: " + (pu.sfsAppears ? "命中 频次=" + pu.sfsFrequency : "0 命中（干净）"),
+                    pu.sfsAppears ? 0xFFEF4444 : 0xFF10B981);
+        }
+        if (pu.googleCheckOk) {
+            addDetailLine(purityCard.detailBox, "Google 实测: " + pu.googleStatusNote,
+                    pu.googleBlocked ? 0xFFEF4444 : 0xFF10B981);
+        }
         if (!pu.ptrHostname.isEmpty()) {
             addDetailLine(purityCard.detailBox, "PTR 反向解析: " + pu.ptrHostname,
                     pu.matchedPtrKeywords.isEmpty() ? 0xFFCBD5E1 : 0xFFF59E0B);

@@ -33,15 +33,20 @@ public final class HttpUtil {
     }
 
     public static Response get(String url, int connectMs, int readMs, boolean noKeepAlive) {
-        return request("GET", url, connectMs, readMs, noKeepAlive, 4);
+        return request("GET", url, connectMs, readMs, noKeepAlive, 4, USER_AGENT);
+    }
+
+    public static Response getNoRedirect(String url, int connectMs, int readMs, String customUa) {
+        return request("GET", url, connectMs, readMs, false, 0,
+                (customUa == null || customUa.isEmpty()) ? USER_AGENT : customUa);
     }
 
     public static Response headOrGet(String url, int connectMs, int readMs) {
-        return request("GET", url, connectMs, readMs, false, 4);
+        return request("GET", url, connectMs, readMs, false, 4, USER_AGENT);
     }
 
     private static Response request(String method, String targetUrl, int connectMs, int readMs,
-                                    boolean noKeepAlive, int maxRedirects) {
+                                    boolean noKeepAlive, int maxRedirects, String userAgent) {
         Response res = new Response();
         res.finalUrl = targetUrl;
         String currentUrl = targetUrl;
@@ -57,7 +62,7 @@ public final class HttpUtil {
                 conn.setReadTimeout(readMs);
                 conn.setUseCaches(false);
                 conn.setInstanceFollowRedirects(false);
-                conn.setRequestProperty("User-Agent", USER_AGENT);
+                conn.setRequestProperty("User-Agent", userAgent);
                 conn.setRequestProperty("Accept", "application/json, text/plain, */*");
                 if (noKeepAlive) {
                     conn.setRequestProperty("Connection", "close");
@@ -72,9 +77,14 @@ public final class HttpUtil {
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String location = conn.getHeaderField("Location");
                     if (location != null && !location.trim().isEmpty()) {
-                        URL base = new URL(currentUrl);
-                        currentUrl = new URL(base, location.trim()).toString();
-                        continue;
+                        if (hop < maxRedirects) {
+                            URL base = new URL(currentUrl);
+                            currentUrl = new URL(base, location.trim()).toString();
+                            continue;
+                        } else {
+                            res.finalUrl = location.trim();
+                            return res;
+                        }
                     }
                 }
 

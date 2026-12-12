@@ -414,23 +414,18 @@ public final class ProbeParsers {
         if (out.primaryIp.isEmpty()) {
             out.consistencyStatus = "OFFLINE";
             out.consistencyLabel = "未获取到公网出口";
-        } else if (intlIps.size() > 1 || cnIps.size() > 1) {
-            // Check if domestic vs intl split vs intra-region drift
-            if (intlIps.size() == 1 && !cnOk.isEmpty() && hasCnCountry(cnOk) && !hasCnCountry(intlOk)) {
-                out.consistencyStatus = "SPLIT_CN";
-                out.consistencyLabel = "国内外分流（直连规则生效）";
-            } else {
-                out.consistencyStatus = "DRIFT";
-                out.consistencyLabel = "多出口漂移 / 负载均衡";
-            }
+        } else if (intlIps.size() > 1) {
+            out.consistencyStatus = "DRIFT";
+            out.consistencyLabel = "国际多出口漂移 / 负载均衡";
+        } else if (intlIps.size() == 1 && !cnOk.isEmpty() && hasCnCountry(cnOk) && !hasCnCountry(intlOk)) {
+            out.consistencyStatus = "SPLIT_CN";
+            out.consistencyLabel = "国内外分流（直连规则生效）";
+        } else if (cnIps.size() > 1 && intlOk.isEmpty()) {
+            out.consistencyStatus = "DRIFT";
+            out.consistencyLabel = "国内多出口漂移";
         } else if (intlIps.size() == 1 && cnIps.size() == 1 && !intlIps.iterator().next().equals(cnIps.iterator().next())) {
-            if (hasCnCountry(cnOk) && !hasCnCountry(intlOk)) {
-                out.consistencyStatus = "SPLIT_CN";
-                out.consistencyLabel = "国内外分流（直连规则生效）";
-            } else {
-                out.consistencyStatus = "DRIFT";
-                out.consistencyLabel = "多出口不一致（存在跨区/CDN转发）";
-            }
+            out.consistencyStatus = "DRIFT";
+            out.consistencyLabel = "国内外节点出口不一致";
         } else if (out.usedDomesticFallback) {
             out.consistencyStatus = "UNIFIED";
             out.consistencyLabel = "仅国内源可达（直连/未开代理）";
@@ -827,5 +822,107 @@ public final class ProbeParsers {
             return new AiEndpointVerdict(true, false, "HTTP " + httpCode + " 端点可达");
         }
         return new AiEndpointVerdict(httpCode < 500 && httpCode != 403, httpCode == 403, "HTTP " + httpCode);
+    }
+
+    public static void parseIpPure(String json, ScanModels.PurityResult target) {
+        if (target == null || json == null || json.trim().isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, Object> m = MiniJson.parseObject(json);
+            String ip = MiniJson.str(m, "ip").trim();
+            int fraud = MiniJson.numInt(m, "fraudScore", -1);
+            if (!ip.isEmpty() && fraud >= 0) {
+                target.ippureOk = true;
+                target.hasAnyCoreEvidence = true;
+                target.ippureFraudScore = fraud;
+                target.ippureResidential = MiniJson.bool(m, "isResidential", false);
+                target.ippureBroadcast = MiniJson.bool(m, "isBroadcast", false);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void parseProxyCheck(String json, String targetIp, ScanModels.PurityResult target) {
+        if (target == null || targetIp == null || json == null || json.trim().isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, Object> root = MiniJson.parseObject(json);
+            if (!"ok".equalsIgnoreCase(MiniJson.str(root, "status"))) {
+                return;
+            }
+            Map<String, Object> entry = MiniJson.obj(root, targetIp);
+            if (entry.isEmpty()) {
+                return;
+            }
+            target.proxyCheckOk = true;
+            target.hasAnyCoreEvidence = true;
+            target.proxyCheckProxy = "yes".equalsIgnoreCase(MiniJson.str(entry, "proxy").trim());
+            target.proxyCheckType = MiniJson.str(entry, "type").trim();
+            target.proxyCheckRisk = MiniJson.numInt(entry, "risk", -1);
+            Map<String, Object> devs = MiniJson.obj(entry, "devices");
+            if (!devs.isEmpty()) {
+                target.proxyCheckDevicesIp = MiniJson.numInt(devs, "address", 0);
+                target.proxyCheckDevicesSubnet = MiniJson.numInt(devs, "subnet", 0);
+            }
+            String host = MiniJson.str(entry, "hostname").trim();
+            if (!host.isEmpty() && target.ptrHostname.isEmpty()) {
+                target.ptrHostname = host;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void parseBlackbox(String body, ScanModels.PurityResult target) {
+        if (target == null || body == null) {
+            return;
+        }
+        String trimmed = body.trim().toUpperCase(Locale.US);
+        if ("Y".equals(trimmed) || "N".equals(trimmed)) {
+            target.blackboxOk = true;
+            target.hasAnyCoreEvidence = true;
+            target.blackboxFlagged = "Y".equals(trimmed);
+        }
+    }
+
+    public static void parseStopForumSpam(String json, ScanModels.PurityResult target) {
+        if (target == null || json == null || json.trim().isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, Object> root = MiniJson.parseObject(json);
+            if (MiniJson.numInt(root, "success", 0) != 1) {
+                return;
+            }
+            Map<String, Object> ipObj = MiniJson.obj(root, "ip");
+            if (ipObj.isEmpty()) {
+                return;
+            }
+            target.sfsOk = true;
+            target.hasAnyCoreEvidence = true;
+            target.sfsAppears = MiniJson.numInt(ipObj, "appears", 0) > 0;
+            target.sfsFrequency = MiniJson.numInt(ipObj, "frequency", 0);
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void classifyGoogleSearchRisk(int httpCode, String finalUrl, String body, ScanModels.PurityResult target) {
+        if (target == null || httpCode <= 0) {
+            return;
+        }
+        String locLow = finalUrl == null ? "" : finalUrl.toLowerCase(Locale.US);
+        String bodyLow = body == null ? "" : body.toLowerCase(Locale.US);
+        target.googleCheckOk = true;
+        if (httpCode == 429 || locLow.contains("/sorry/") || bodyLow.contains("unusual traffic") || bodyLow.contains("/sorry/index")) {
+            target.googleBlocked = true;
+            target.googleStatusNote = "触发 Google 风控拦截（HTTP " + httpCode + " / Sorry 验证码）";
+        } else if (httpCode >= 200 && httpCode < 400) {
+            target.googleBlocked = false;
+            target.googleStatusNote = "Google 搜索正常放行（HTTP " + httpCode + "，无验证码拦截）";
+        } else {
+            target.googleBlocked = false;
+            target.googleStatusNote = "Google 返回 HTTP " + httpCode;
+        }
     }
 }

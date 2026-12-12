@@ -159,6 +159,24 @@ public final class HistoryCodec {
         m.put("rdapCountry", pu.rdapCountry);
         m.put("dnsblHits", pu.dnsblHits);
         m.put("dnsblChecked", pu.dnsblChecked);
+        m.put("ippureOk", pu.ippureOk);
+        m.put("ippureFraudScore", pu.ippureFraudScore);
+        m.put("ippureResidential", pu.ippureResidential);
+        m.put("ippureBroadcast", pu.ippureBroadcast);
+        m.put("proxyCheckOk", pu.proxyCheckOk);
+        m.put("proxyCheckProxy", pu.proxyCheckProxy);
+        m.put("proxyCheckType", pu.proxyCheckType);
+        m.put("proxyCheckRisk", pu.proxyCheckRisk);
+        m.put("proxyCheckDevicesIp", pu.proxyCheckDevicesIp);
+        m.put("proxyCheckDevicesSubnet", pu.proxyCheckDevicesSubnet);
+        m.put("blackboxOk", pu.blackboxOk);
+        m.put("blackboxFlagged", pu.blackboxFlagged);
+        m.put("sfsOk", pu.sfsOk);
+        m.put("sfsAppears", pu.sfsAppears);
+        m.put("sfsFrequency", pu.sfsFrequency);
+        m.put("googleCheckOk", pu.googleCheckOk);
+        m.put("googleBlocked", pu.googleBlocked);
+        m.put("googleStatusNote", pu.googleStatusNote);
         m.put("hasAnyCoreEvidence", pu.hasAnyCoreEvidence);
         List<Object> bl = new ArrayList<>();
         for (ScanModels.DnsblItem d : pu.dnsblItems) {
@@ -379,6 +397,24 @@ public final class HistoryCodec {
         pu.rdapCountry = MiniJson.str(m, "rdapCountry");
         pu.dnsblHits = MiniJson.numInt(m, "dnsblHits", 0);
         pu.dnsblChecked = MiniJson.numInt(m, "dnsblChecked", 0);
+        pu.ippureOk = MiniJson.bool(m, "ippureOk", false);
+        pu.ippureFraudScore = MiniJson.numInt(m, "ippureFraudScore", -1);
+        pu.ippureResidential = MiniJson.bool(m, "ippureResidential", false);
+        pu.ippureBroadcast = MiniJson.bool(m, "ippureBroadcast", false);
+        pu.proxyCheckOk = MiniJson.bool(m, "proxyCheckOk", false);
+        pu.proxyCheckProxy = MiniJson.bool(m, "proxyCheckProxy", false);
+        pu.proxyCheckType = MiniJson.str(m, "proxyCheckType");
+        pu.proxyCheckRisk = MiniJson.numInt(m, "proxyCheckRisk", -1);
+        pu.proxyCheckDevicesIp = MiniJson.numInt(m, "proxyCheckDevicesIp", 0);
+        pu.proxyCheckDevicesSubnet = MiniJson.numInt(m, "proxyCheckDevicesSubnet", 0);
+        pu.blackboxOk = MiniJson.bool(m, "blackboxOk", false);
+        pu.blackboxFlagged = MiniJson.bool(m, "blackboxFlagged", false);
+        pu.sfsOk = MiniJson.bool(m, "sfsOk", false);
+        pu.sfsAppears = MiniJson.bool(m, "sfsAppears", false);
+        pu.sfsFrequency = MiniJson.numInt(m, "sfsFrequency", 0);
+        pu.googleCheckOk = MiniJson.bool(m, "googleCheckOk", false);
+        pu.googleBlocked = MiniJson.bool(m, "googleBlocked", false);
+        pu.googleStatusNote = MiniJson.str(m, "googleStatusNote");
         pu.hasAnyCoreEvidence = MiniJson.bool(m, "hasAnyCoreEvidence", false);
         for (Object o : MiniJson.list(m, "dnsblItems")) {
             if (o instanceof Map) {

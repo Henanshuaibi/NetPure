@@ -249,14 +249,76 @@ public class NetPureUnitTest {
     }
 
     private static void testScoringDegradationAndAiSplitRouting() {
-        ScanModels.ScanReport disguised = buildSampleDisguisedOsakaReport();
-        ScoringEngine.evaluate(disguised);
-        assertTrue(disguised.purityScore != null, "disguised node scored");
-        assertTrue(disguised.purityScore < 65 && disguised.purityScore >= 30, "disguised node penalized properly: " + disguised.purityScore);
-        assertEquals("伪装家宽 (VPS)", disguised.nodeArchetype, "archetype detects disguised VPS");
-        assertEquals("MED", disguised.sharedRiskLevel, "shared risk MED");
-        assertTrue(disguised.aiServices.get(0).score < disguised.aiServices.get(1).score, "Claude stricter than GPT");
-        assertTrue(disguised.aiServices.get(1).score < disguised.aiServices.get(2).score, "GPT stricter than Gemini");
+        // 1. Clean self-hosted VPS (e.g. ABLENET on OPTAGE) vs heavily-shared airport
+        ScanModels.ScanReport cleanVps = buildSampleDisguisedOsakaReport();
+        cleanVps.dns.leakStatus = "CLEAN";
+        cleanVps.dns.leakLabel = "DNS 归属一致（无泄漏）";
+        cleanVps.latency.avgMs = 540;
+        cleanVps.purity.ippureOk = true;
+        cleanVps.purity.ippureFraudScore = 3;
+        cleanVps.purity.ippureResidential = true;
+        cleanVps.purity.proxyCheckOk = true;
+        cleanVps.purity.proxyCheckProxy = false;
+        cleanVps.purity.proxyCheckType = "Business";
+        cleanVps.purity.proxyCheckRisk = 0;
+        cleanVps.purity.blackboxOk = true;
+        cleanVps.purity.blackboxFlagged = false;
+        cleanVps.purity.sfsOk = true;
+        cleanVps.purity.sfsAppears = false;
+        cleanVps.purity.googleCheckOk = true;
+        cleanVps.purity.googleBlocked = false;
+
+        // Verify local phone timezone/SIM mismatch causes ZERO score deduction
+        cleanVps.deviceEnv.envMismatch = true;
+        ScoringEngine.evaluate(cleanVps);
+        int scoreWithEnvMismatch = cleanVps.purityScore;
+        int claudeWithMismatch = cleanVps.aiServices.get(0).score;
+
+        cleanVps.deviceEnv.envMismatch = false;
+        ScoringEngine.evaluate(cleanVps);
+        assertEquals(cleanVps.purityScore, scoreWithEnvMismatch, "timezone/SIM mismatch must deduct 0 points from purity");
+        assertEquals(cleanVps.aiServices.get(0).score, claudeWithMismatch, "timezone/SIM mismatch must deduct 0 points from AI score");
+        assertTrue(cleanVps.purityScore >= 90, "clean dedicated VPS scores high (>=90): " + cleanVps.purityScore);
+        assertEquals("LOW", cleanVps.sharedRiskLevel, "clean dedicated VPS has LOW shared risk");
+        assertTrue(cleanVps.nodeArchetype.contains("独享优质 VPS"), "archetype recognizes clean dedicated VPS");
+
+        // 2. Heavily shared airport node must score far lower than clean dedicated VPS
+        ScanModels.ScanReport sharedAirport = buildSampleDisguisedOsakaReport();
+        sharedAirport.dns.leakStatus = "CLEAN";
+        sharedAirport.latency.avgMs = 300;
+        sharedAirport.purity.hosting = true;
+        sharedAirport.purity.matchedPtrKeywords.clear();
+        sharedAirport.purity.companyAsnMismatch = false;
+        sharedAirport.purity.ippureOk = true;
+        sharedAirport.purity.ippureFraudScore = 68;
+        sharedAirport.purity.ippureResidential = false;
+        sharedAirport.purity.proxyCheckOk = true;
+        sharedAirport.purity.proxyCheckProxy = true;
+        sharedAirport.purity.proxyCheckType = "VPN";
+        sharedAirport.purity.proxyCheckRisk = 75;
+        sharedAirport.purity.proxyCheckDevicesSubnet = 80;
+        sharedAirport.purity.blackboxOk = true;
+        sharedAirport.purity.blackboxFlagged = true;
+        sharedAirport.purity.googleCheckOk = true;
+        sharedAirport.purity.googleBlocked = true;
+        sharedAirport.purity.googleStatusNote = "触发 Google 风控拦截（HTTP 429）";
+        ScoringEngine.evaluate(sharedAirport);
+        assertTrue(sharedAirport.purityScore <= 30, "heavily shared airport scores low (<=30): " + sharedAirport.purityScore);
+        assertEquals("HIGH", sharedAirport.sharedRiskLevel, "shared airport has HIGH shared risk");
+        assertTrue(cleanVps.purityScore - sharedAirport.purityScore >= 60, "clear gap between dedicated VPS and shared airport");
+
+        // 3. New anti-abuse parsers unit check
+        ScanModels.PurityResult pTest = new ScanModels.PurityResult();
+        ProbeParsers.parseIpPure("{\"ip\":\"128.22.151.26\",\"fraudScore\":3,\"isResidential\":true,\"isBroadcast\":false}", pTest);
+        assertTrue(pTest.ippureOk && pTest.ippureFraudScore == 3 && pTest.ippureResidential, "parseIpPure");
+        ProbeParsers.parseProxyCheck("{\"status\":\"ok\",\"185.220.101.1\":{\"proxy\":\"yes\",\"type\":\"TOR\",\"risk\":100,\"devices\":{\"address\":1,\"subnet\":152}}}", "185.220.101.1", pTest);
+        assertTrue(pTest.proxyCheckOk && pTest.proxyCheckProxy && pTest.proxyCheckRisk == 100 && pTest.proxyCheckDevicesSubnet == 152, "parseProxyCheck");
+        ProbeParsers.parseBlackbox("Y\n", pTest);
+        assertTrue(pTest.blackboxOk && pTest.blackboxFlagged, "parseBlackbox Y");
+        ProbeParsers.parseStopForumSpam("{\"success\":1,\"ip\":{\"appears\":1,\"frequency\":84}}", pTest);
+        assertTrue(pTest.sfsOk && pTest.sfsAppears && pTest.sfsFrequency == 84, "parseStopForumSpam");
+        ProbeParsers.classifyGoogleSearchRisk(302, "https://www.google.com/sorry/index?continue=...", "", pTest);
+        assertTrue(pTest.googleCheckOk && pTest.googleBlocked, "classifyGoogleSearchRisk sorry redirect");
 
         // Review Focus #2: Primary exit HK + Claude split-routed to clean US IP
         ScanModels.ScanReport split = new ScanModels.ScanReport();
