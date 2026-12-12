@@ -182,17 +182,17 @@ public final class ScoringEngine {
         int cappedAbusePenalty = Math.min(68, abusePenalty);
         int score = maxCap - cappedAbusePenalty;
 
-        // === B. Static IP Type & Route Quality (Mild weight, never punishes clean dedicated VPS harshly) ===
+        // === B. Static IP Type & Route Quality (Separates native residential 92-100 from clean VPS 76-86) ===
         boolean hasVpsClues = !pu.matchedPtrKeywords.isEmpty() || pu.companyAsnMismatch;
         if (pu.hosting && !pu.ippureResidential) {
-            score -= 10;
-            report.scoreDeductions.add("标准数据中心/机房段 IP（-10）");
+            score -= 20;
+            report.scoreDeductions.add("标准数据中心/机房段 IP（非家庭宽带，-20）");
         } else if (hasVpsClues) {
-            score -= 6;
+            score -= 14;
             String why = !pu.matchedPtrKeywords.isEmpty()
                     ? ("PTR 含机房词 " + pu.matchedPtrKeywords)
                     : ("租用公司 " + pu.companyName + " 与 ASN 不同");
-            report.scoreDeductions.add("租用 ISP 段的 VPS（" + why + "，仅轻扣 -6）");
+            report.scoreDeductions.add("租用 ISP 段的 VPS（" + why + "，非真家宽 -14）");
         }
 
         if (pu.ippureBroadcast || eg.geoConflict) {
@@ -355,7 +355,7 @@ public final class ScoringEngine {
             }
 
             int basePenalty = computeBaseNetworkPenalty(report, refPurity);
-            double mult = "Claude".equalsIgnoreCase(name) ? 1.15 : ("GPT".equalsIgnoreCase(name) ? 1.0 : 0.75);
+            double mult = "Claude".equalsIgnoreCase(name) ? 1.25 : ("GPT".equalsIgnoreCase(name) ? 1.0 : 0.75);
             int score = 100 - (int) Math.round(basePenalty * mult);
 
             if (refPurity != null && refPurity.skippedIpv6Only) {
@@ -444,8 +444,8 @@ public final class ScoringEngine {
             if (pu.proxy && !pcFlag) abuse += 16;
 
             boolean hasVpsClues = !pu.matchedPtrKeywords.isEmpty() || pu.companyAsnMismatch;
-            if (pu.hosting && !pu.ippureResidential) staticPen += 10;
-            else if (hasVpsClues) staticPen += 6;
+            if (pu.hosting && !pu.ippureResidential) staticPen += 20;
+            else if (hasVpsClues) staticPen += 14;
             if (pu.ippureBroadcast) staticPen += 8;
         }
         if ("on".equalsIgnoreCase(report.egress.warp) || "plus".equalsIgnoreCase(report.egress.warp)) abuse += 12;

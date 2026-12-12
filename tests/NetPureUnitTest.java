@@ -278,9 +278,27 @@ public class NetPureUnitTest {
         ScoringEngine.evaluate(cleanVps);
         assertEquals(cleanVps.purityScore, scoreWithEnvMismatch, "timezone/SIM mismatch must deduct 0 points from purity");
         assertEquals(cleanVps.aiServices.get(0).score, claudeWithMismatch, "timezone/SIM mismatch must deduct 0 points from AI score");
-        assertTrue(cleanVps.purityScore >= 90, "clean dedicated VPS scores high (>=90): " + cleanVps.purityScore);
+        assertTrue(cleanVps.purityScore >= 80 && cleanVps.purityScore <= 88,
+                "clean dedicated VPS sits realistically in 80-88 band: " + cleanVps.purityScore);
         assertEquals("LOW", cleanVps.sharedRiskLevel, "clean dedicated VPS has LOW shared risk");
         assertTrue(cleanVps.nodeArchetype.contains("独享优质 VPS"), "archetype recognizes clean dedicated VPS");
+
+        // Native clean residential ISP sits above dedicated VPS (92-100)
+        ScanModels.ScanReport nativeRes = buildSampleDisguisedOsakaReport();
+        nativeRes.dns.leakStatus = "CLEAN";
+        nativeRes.latency.avgMs = 220;
+        nativeRes.purity.hosting = false;
+        nativeRes.purity.matchedPtrKeywords.clear();
+        nativeRes.purity.companyAsnMismatch = false;
+        nativeRes.purity.ippureOk = true;
+        nativeRes.purity.ippureFraudScore = 0;
+        nativeRes.purity.ippureResidential = true;
+        nativeRes.purity.proxyCheckOk = true;
+        nativeRes.purity.proxyCheckProxy = false;
+        nativeRes.purity.proxyCheckRisk = 0;
+        ScoringEngine.evaluate(nativeRes);
+        assertTrue(nativeRes.purityScore >= 95 && nativeRes.purityScore > cleanVps.purityScore,
+                "native residential (" + nativeRes.purityScore + ") ranks clearly above dedicated VPS (" + cleanVps.purityScore + ")");
 
         // 2. Heavily shared airport node must score far lower than clean dedicated VPS
         ScanModels.ScanReport sharedAirport = buildSampleDisguisedOsakaReport();
