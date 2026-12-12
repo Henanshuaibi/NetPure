@@ -57,6 +57,10 @@ public final class HistoryCodec {
         m.put("nodeNote", r.nodeNote);
         m.put("offline", r.offline);
         m.put("purityScore", r.purityScore);
+        m.put("riskChecksPassed", r.riskChecksPassed);
+        m.put("riskChecksTotal", r.riskChecksTotal);
+        m.put("riskChecksFailed", r.riskChecksFailed);
+        m.put("riskCheckRows", new ArrayList<Object>(r.riskCheckRows));
         m.put("purityGrade", r.purityGrade);
         m.put("nodeArchetype", r.nodeArchetype);
         m.put("sharedRiskLevel", r.sharedRiskLevel);
@@ -279,6 +283,9 @@ public final class HistoryCodec {
         m.put("effectiveIp", ai.effectiveIp);
         m.put("score", ai.score);
         m.put("ratingLabel", ai.ratingLabel);
+        m.put("statusBadge", ai.statusBadge);
+        m.put("effectiveRiskFails", ai.effectiveRiskFails);
+        m.put("effectiveRiskTotal", ai.effectiveRiskTotal);
         m.put("reasons", new ArrayList<Object>(ai.reasons));
         if (ai.splitPurity != null) {
             m.put("splitPurity", purityToMap(ai.splitPurity));
@@ -295,6 +302,10 @@ public final class HistoryCodec {
         r.offline = MiniJson.bool(m, "offline", false);
         Object scoreObj = m.get("purityScore");
         r.purityScore = (scoreObj instanceof Number) ? ((Number) scoreObj).intValue() : null;
+        r.riskChecksPassed = MiniJson.numInt(m, "riskChecksPassed", 0);
+        r.riskChecksTotal = MiniJson.numInt(m, "riskChecksTotal", 0);
+        r.riskChecksFailed = MiniJson.numInt(m, "riskChecksFailed", 0);
+        copyStrings(MiniJson.list(m, "riskCheckRows"), r.riskCheckRows);
         r.purityGrade = MiniJson.str(m, "purityGrade");
         r.nodeArchetype = MiniJson.str(m, "nodeArchetype");
         r.sharedRiskLevel = MiniJson.str(m, "sharedRiskLevel");
@@ -522,6 +533,10 @@ public final class HistoryCodec {
         ai.effectiveIp = MiniJson.str(m, "effectiveIp");
         ai.score = MiniJson.numInt(m, "score", 0);
         ai.ratingLabel = MiniJson.str(m, "ratingLabel");
+        ai.statusBadge = MiniJson.str(m, "statusBadge");
+        if (ai.statusBadge.isEmpty()) ai.statusBadge = ai.ratingLabel;
+        ai.effectiveRiskFails = MiniJson.numInt(m, "effectiveRiskFails", 0);
+        ai.effectiveRiskTotal = MiniJson.numInt(m, "effectiveRiskTotal", 0);
         copyStrings(MiniJson.list(m, "reasons"), ai.reasons);
         Map<String, Object> sp = MiniJson.obj(m, "splitPurity");
         if (!sp.isEmpty()) {

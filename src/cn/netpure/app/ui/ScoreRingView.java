@@ -8,18 +8,20 @@ import android.graphics.Typeface;
 import android.view.View;
 
 /**
- * Custom Canvas circular gauge displaying IP purity score (0-100 or "--").
+ * Custom Canvas circular gauge displaying real third-party risk checks passed (e.g. "6/6").
+ * Zero author-invented 0-100 score.
  */
 public final class ScoreRingView extends View {
 
     private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint scorePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint centerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
 
-    private Integer score = null;
-    private String subtitle = "IP纯净度";
+    private int passedCount = 0;
+    private int totalCount = 0;
+    private String subtitle = "风控绿灯";
 
     public ScoreRingView(Context context) {
         super(context);
@@ -35,19 +37,20 @@ public final class ScoreRingView extends View {
         arcPaint.setStrokeCap(Paint.Cap.ROUND);
         arcPaint.setColor(0xFF64748B);
 
-        scorePaint.setTextAlign(Paint.Align.CENTER);
-        scorePaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        scorePaint.setTextSize(32f * dp);
-        scorePaint.setColor(0xFFF8FAFC);
+        centerPaint.setTextAlign(Paint.Align.CENTER);
+        centerPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        centerPaint.setTextSize(28f * dp);
+        centerPaint.setColor(0xFFF8FAFC);
 
         subPaint.setTextAlign(Paint.Align.CENTER);
         subPaint.setTextSize(11f * dp);
         subPaint.setColor(0xFF94A3B8);
     }
 
-    public void setScore(Integer score, String subtitle) {
-        this.score = score;
-        this.subtitle = subtitle == null ? "IP纯净度" : subtitle;
+    public void setCheckSummary(int passed, int total, String subtitle) {
+        this.passedCount = Math.max(0, passed);
+        this.totalCount = Math.max(0, total);
+        this.subtitle = subtitle == null ? "风控绿灯" : subtitle;
         invalidate();
     }
 
@@ -63,21 +66,19 @@ public final class ScoreRingView extends View {
         float top = (h - size) / 2f;
         oval.set(left, top, left + size, top + size);
 
-        // 270-degree open gauge
         canvas.drawArc(oval, 135f, 270f, false, trackPaint);
 
         int color = 0xFF64748B;
         float sweep = 0f;
         String label = "--";
-        if (score != null) {
-            int val = Math.max(0, Math.min(100, score));
-            label = String.valueOf(val);
-            sweep = 270f * (val / 100f);
-            if (val >= 85) {
+        if (totalCount > 0) {
+            float ratio = Math.max(0f, Math.min(1f, passedCount / (float) totalCount));
+            label = passedCount + "/" + totalCount;
+            sweep = 270f * ratio;
+            int failed = totalCount - passedCount;
+            if (failed == 0) {
                 color = 0xFF10B981;
-            } else if (val >= 65) {
-                color = 0xFF38BDF8;
-            } else if (val >= 45) {
+            } else if (failed == 1) {
                 color = 0xFFF59E0B;
             } else {
                 color = 0xFFEF4444;
@@ -90,7 +91,7 @@ public final class ScoreRingView extends View {
 
         float cx = w / 2f;
         float cy = h / 2f;
-        canvas.drawText(label, cx, cy + 8f * dp, scorePaint);
+        canvas.drawText(label, cx, cy + 8f * dp, centerPaint);
         canvas.drawText(subtitle, cx, cy + 28f * dp, subPaint);
     }
 }

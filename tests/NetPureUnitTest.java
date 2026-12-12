@@ -268,39 +268,18 @@ public class NetPureUnitTest {
         cleanVps.purity.googleCheckOk = true;
         cleanVps.purity.googleBlocked = false;
 
-        // Verify local phone timezone/SIM mismatch causes ZERO score deduction
+        // Verify zero subjective 0-100 score and 6/6 raw third-party green checks
         cleanVps.deviceEnv.envMismatch = true;
         ScoringEngine.evaluate(cleanVps);
-        int scoreWithEnvMismatch = cleanVps.purityScore;
-        int claudeWithMismatch = cleanVps.aiServices.get(0).score;
-
-        cleanVps.deviceEnv.envMismatch = false;
-        ScoringEngine.evaluate(cleanVps);
-        assertEquals(cleanVps.purityScore, scoreWithEnvMismatch, "timezone/SIM mismatch must deduct 0 points from purity");
-        assertEquals(cleanVps.aiServices.get(0).score, claudeWithMismatch, "timezone/SIM mismatch must deduct 0 points from AI score");
-        assertTrue(cleanVps.purityScore >= 80 && cleanVps.purityScore <= 88,
-                "clean dedicated VPS sits realistically in 80-88 band: " + cleanVps.purityScore);
+        assertEquals(null, cleanVps.purityScore, "v2.0.0 never invents a subjective purityScore");
+        assertEquals(6, cleanVps.riskChecksTotal, "all 6 third-party checks counted");
+        assertEquals(6, cleanVps.riskChecksPassed, "clean dedicated VPS passes 6/6 checks");
+        assertEquals(0, cleanVps.riskChecksFailed, "clean dedicated VPS has 0 failures");
         assertEquals("LOW", cleanVps.sharedRiskLevel, "clean dedicated VPS has LOW shared risk");
-        assertTrue(cleanVps.nodeArchetype.contains("独享优质 VPS"), "archetype recognizes clean dedicated VPS");
+        assertEquals("可达·风控全绿", cleanVps.aiServices.get(0).statusBadge, "Claude status purely reflects facts");
+        assertTrue(cleanVps.nodeArchetype.contains("VPS"), "archetype states VPS fact");
 
-        // Native clean residential ISP sits above dedicated VPS (92-100)
-        ScanModels.ScanReport nativeRes = buildSampleDisguisedOsakaReport();
-        nativeRes.dns.leakStatus = "CLEAN";
-        nativeRes.latency.avgMs = 220;
-        nativeRes.purity.hosting = false;
-        nativeRes.purity.matchedPtrKeywords.clear();
-        nativeRes.purity.companyAsnMismatch = false;
-        nativeRes.purity.ippureOk = true;
-        nativeRes.purity.ippureFraudScore = 0;
-        nativeRes.purity.ippureResidential = true;
-        nativeRes.purity.proxyCheckOk = true;
-        nativeRes.purity.proxyCheckProxy = false;
-        nativeRes.purity.proxyCheckRisk = 0;
-        ScoringEngine.evaluate(nativeRes);
-        assertTrue(nativeRes.purityScore >= 95 && nativeRes.purityScore > cleanVps.purityScore,
-                "native residential (" + nativeRes.purityScore + ") ranks clearly above dedicated VPS (" + cleanVps.purityScore + ")");
-
-        // 2. Heavily shared airport node must score far lower than clean dedicated VPS
+        // 2. Heavily shared airport node fails multiple third-party risk checks
         ScanModels.ScanReport sharedAirport = buildSampleDisguisedOsakaReport();
         sharedAirport.dns.leakStatus = "CLEAN";
         sharedAirport.latency.avgMs = 300;
@@ -321,9 +300,9 @@ public class NetPureUnitTest {
         sharedAirport.purity.googleBlocked = true;
         sharedAirport.purity.googleStatusNote = "触发 Google 风控拦截（HTTP 429）";
         ScoringEngine.evaluate(sharedAirport);
-        assertTrue(sharedAirport.purityScore <= 30, "heavily shared airport scores low (<=30): " + sharedAirport.purityScore);
+        assertTrue(sharedAirport.riskChecksFailed >= 4, "heavily shared airport triggers >=4 third-party red flags: " + sharedAirport.riskChecksFailed);
         assertEquals("HIGH", sharedAirport.sharedRiskLevel, "shared airport has HIGH shared risk");
-        assertTrue(cleanVps.purityScore - sharedAirport.purityScore >= 60, "clear gap between dedicated VPS and shared airport");
+        assertEquals("可达·高风险", sharedAirport.aiServices.get(0).statusBadge, "Claude flags high risk on dirty airport");
 
         // 3. New anti-abuse parsers unit check
         ScanModels.PurityResult pTest = new ScanModels.PurityResult();
@@ -366,19 +345,19 @@ public class NetPureUnitTest {
 
         ScoringEngine.evaluate(split);
         assertTrue(claudeSplit.isSplitRouted, "Claude marked split routed");
-        assertTrue(claudeSplit.score >= 85, "Split-routed clean US Claude not blocked by HK main exit: " + claudeSplit.score);
+        assertEquals("可达·风控全绿", claudeSplit.statusBadge, "Split-routed clean US Claude not blocked by HK main exit");
 
-        // Review Focus #3: Core PurityProbe all failed -> null score ("--")
+        // Review Focus #3: Core PurityProbe all failed -> 0 checks / unavailable
         ScanModels.ScanReport noEvidence = new ScanModels.ScanReport();
         noEvidence.egress.primaryIp = "9.9.9.9";
         noEvidence.egress.primaryIpType = "IPv4";
         noEvidence.purity.targetIp = "9.9.9.9";
         noEvidence.purity.hasAnyCoreEvidence = false;
         ScoringEngine.evaluate(noEvidence);
-        assertEquals(null, noEvidence.purityScore, "no core purity evidence yields null score");
-        assertEquals("数据不足", noEvidence.purityGrade, "no evidence grade");
+        assertEquals(0, noEvidence.riskChecksTotal, "no core purity evidence yields 0 checks");
+        assertEquals("风控源不可达", noEvidence.purityGrade, "no evidence label");
 
-        // Review Focus #4: IPv6-only egress capped at 85
+        // Review Focus #4: IPv6-only egress skips IPv4 DNSBL safely
         ScanModels.ScanReport v6Only = new ScanModels.ScanReport();
         v6Only.egress.primaryIp = "2001:db8::1";
         v6Only.egress.primaryIpType = "IPv6";
@@ -388,8 +367,7 @@ public class NetPureUnitTest {
         v6Only.latency.totalCount = 3;
         v6Only.latency.avgMs = 150;
         ScoringEngine.evaluate(v6Only);
-        assertTrue(v6Only.purityScore != null && v6Only.purityScore <= 85, "IPv6-only score capped at 85");
-        assertTrue(v6Only.purityGrade.contains("IPv6"), "IPv6-only grade marked");
+        assertTrue(v6Only.purityGrade.contains("IPv6"), "IPv6-only label marked");
     }
 
     private static void testHistoryCodecAndReportMasking() {

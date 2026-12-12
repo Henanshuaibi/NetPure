@@ -35,23 +35,18 @@ public final class CompareDialog {
 
         addRow(ctx, root, "对比维度", "节点 A: " + titleA, "节点 B: " + titleB, 0, true, dp);
 
-        int sA = a.purityScore == null ? -1 : a.purityScore;
-        int sB = b.purityScore == null ? -1 : b.purityScore;
-        addRow(ctx, root, "纯净度总分",
-                a.purityScore == null ? "--" : a.purityScore + " (" + a.purityGrade + ")",
-                b.purityScore == null ? "--" : b.purityScore + " (" + b.purityGrade + ")",
-                Integer.compare(sA, sB), false, dp);
+        int pPassA = a.riskChecksTotal > 0 ? (a.riskChecksPassed * 100 / a.riskChecksTotal) : -1;
+        int pPassB = b.riskChecksTotal > 0 ? (b.riskChecksPassed * 100 / b.riskChecksTotal) : -1;
+        addRow(ctx, root, "权威风控绿灯",
+                a.riskChecksTotal > 0 ? a.riskChecksPassed + "/" + a.riskChecksTotal + " 绿" : "--",
+                b.riskChecksTotal > 0 ? b.riskChecksPassed + "/" + b.riskChecksTotal + " 绿" : "--",
+                Integer.compare(pPassA, pPassB), false, dp);
 
-        addRow(ctx, root, "节点画像", safe(a.nodeArchetype), safe(b.nodeArchetype), 0, false, dp);
+        addRow(ctx, root, "IP 事实属性", safe(a.nodeArchetype), safe(b.nodeArchetype), 0, false, dp);
         addRow(ctx, root, "出口地区",
                 (a.egress.countryCode + " " + a.egress.city).trim(),
                 (b.egress.countryCode + " " + b.egress.city).trim(),
                 0, false, dp);
-
-        addRow(ctx, root, "共享风险",
-                ReportFormatter.riskLabel(a.sharedRiskLevel),
-                ReportFormatter.riskLabel(b.sharedRiskLevel),
-                Integer.compare(riskRank(b.sharedRiskLevel), riskRank(a.sharedRiskLevel)), false, dp);
 
         int fA = a.purity.ippureOk ? a.purity.ippureFraudScore : 999;
         int fB = b.purity.ippureOk ? b.purity.ippureFraudScore : 999;
@@ -60,12 +55,27 @@ public final class CompareDialog {
                 b.purity.ippureOk ? b.purity.ippureFraudScore + "/100" : "--",
                 Integer.compare(fB, fA), false, dp);
 
-        int pA = a.purity.proxyCheckOk ? a.purity.proxyCheckRisk : 999;
-        int pB = b.purity.proxyCheckOk ? b.purity.proxyCheckRisk : 999;
+        int pcA = a.purity.proxyCheckOk ? a.purity.proxyCheckRisk : 999;
+        int pcB = b.purity.proxyCheckOk ? b.purity.proxyCheckRisk : 999;
         addRow(ctx, root, "ProxyCheck 风险",
                 a.purity.proxyCheckOk ? (a.purity.proxyCheckRisk + " (" + (a.purity.proxyCheckProxy ? "代理" : "干净") + ")") : "--",
                 b.purity.proxyCheckOk ? (b.purity.proxyCheckRisk + " (" + (b.purity.proxyCheckProxy ? "代理" : "干净") + ")") : "--",
-                Integer.compare(pB, pA), false, dp);
+                Integer.compare(pcB, pcA), false, dp);
+
+        addRow(ctx, root, "活跃设备(IP/段)",
+                a.purity.proxyCheckOk ? a.purity.proxyCheckDevicesIp + "/" + a.purity.proxyCheckDevicesSubnet : "--",
+                b.purity.proxyCheckOk ? b.purity.proxyCheckDevicesIp + "/" + b.purity.proxyCheckDevicesSubnet : "--",
+                Integer.compare(b.purity.proxyCheckDevicesSubnet, a.purity.proxyCheckDevicesSubnet), false, dp);
+
+        addRow(ctx, root, "Blackbox",
+                a.purity.blackboxOk ? (a.purity.blackboxFlagged ? "Y (命中)" : "N (干净)") : "--",
+                b.purity.blackboxOk ? (b.purity.blackboxFlagged ? "Y (命中)" : "N (干净)") : "--",
+                Boolean.compare(b.purity.blackboxFlagged, a.purity.blackboxFlagged), false, dp);
+
+        addRow(ctx, root, "StopForumSpam",
+                a.purity.sfsOk ? (a.purity.sfsAppears ? "频次 " + a.purity.sfsFrequency : "0 命中") : "--",
+                b.purity.sfsOk ? (b.purity.sfsAppears ? "频次 " + b.purity.sfsFrequency : "0 命中") : "--",
+                Integer.compare(b.purity.sfsFrequency, a.purity.sfsFrequency), false, dp);
 
         addRow(ctx, root, "Google 实测",
                 a.purity.googleCheckOk ? (a.purity.googleBlocked ? "429拦截" : "放行") : "--",
@@ -108,9 +118,9 @@ public final class CompareDialog {
         ScanModels.AiServiceResult aiB = findAi(b, name);
         int scA = aiA == null ? -1 : aiA.score;
         int scB = aiB == null ? -1 : aiB.score;
-        String txtA = aiA == null ? "--" : (aiA.score + "分 · " + aiA.ratingLabel);
-        String txtB = aiB == null ? "--" : (aiB.score + "分 · " + aiB.ratingLabel);
-        addRow(ctx, root, name + " 推荐", txtA, txtB, Integer.compare(scA, scB), false, dp);
+        String txtA = aiA == null ? "--" : (aiA.statusBadge + (aiA.apiLatencyMs > 0 ? " · " + aiA.apiLatencyMs + "ms" : ""));
+        String txtB = aiB == null ? "--" : (aiB.statusBadge + (aiB.apiLatencyMs > 0 ? " · " + aiB.apiLatencyMs + "ms" : ""));
+        addRow(ctx, root, name + " 实测", txtA, txtB, Integer.compare(scA, scB), false, dp);
     }
 
     private static ScanModels.AiServiceResult findAi(ScanModels.ScanReport r, String name) {

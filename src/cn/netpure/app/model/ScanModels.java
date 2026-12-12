@@ -183,8 +183,11 @@ public final class ScanModels {
         public String effectiveCountryCode = "";
         public String effectiveIp = "";
         public PurityResult splitPurity; // nullable
-        public int score;
+        public int score; // legacy compat
         public String ratingLabel = "未评估";
+        public String statusBadge = "待测"; // 可用, 可用·有风险, 地区不支持, 端点拦截, 不可达
+        public int effectiveRiskFails;
+        public int effectiveRiskTotal;
         public List<String> reasons = new ArrayList<>();
     }
 
@@ -205,7 +208,11 @@ public final class ScanModels {
         public LatencyResult latency = new LatencyResult();
         public DeviceEnvResult deviceEnv = new DeviceEnvResult();
         public List<AiServiceResult> aiServices = new ArrayList<>();
-        public Integer purityScore; // nullable: null => "--"
+        public Integer purityScore; // legacy compat (unused in v2.0 UI)
+        public int riskChecksPassed;
+        public int riskChecksTotal;
+        public int riskChecksFailed;
+        public List<String> riskCheckRows = new ArrayList<>();
         public String purityGrade = "待检测";
         public String nodeArchetype = "";
         public String sharedRiskLevel = "UNKNOWN"; // LOW, MED, HIGH, UNKNOWN

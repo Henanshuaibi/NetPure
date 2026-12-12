@@ -151,10 +151,12 @@ public final class HistoryDialog {
             tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
 
             String aiLine = formatAiLine(r);
+            String riskPass = r.riskChecksTotal > 0 ? (r.riskChecksPassed + "/" + r.riskChecksTotal + "绿") : "--";
+            String rawPair = (r.purity.ippureOk ? " IPPure:" + r.purity.ippureFraudScore : "")
+                    + (r.purity.proxyCheckOk ? " PC:" + r.purity.proxyCheckRisk : "");
             String meta = fmt.format(new Date(r.timestampMs))
-                    + " · 总分 " + (r.purityScore == null ? "--" : r.purityScore)
-                    + " · 延迟 " + r.latency.avgMs + "ms"
-                    + " · 风险:" + ReportFormatter.riskLabel(r.sharedRiskLevel)
+                    + " · 风控 " + riskPass + rawPair
+                    + " · " + r.latency.avgMs + "ms"
                     + "\n" + aiLine;
             TextView tvMeta = new TextView(ctx);
             tvMeta.setText(meta);
@@ -220,8 +222,8 @@ public final class HistoryDialog {
         StringBuilder sb = new StringBuilder();
         for (ScanModels.AiServiceResult ai : r.aiServices) {
             if (sb.length() > 0) sb.append(" | ");
-            sb.append(ai.serviceName).append(' ').append(ai.score);
+            sb.append(ai.serviceName).append(':').append(ai.statusBadge.isEmpty() ? ai.ratingLabel : ai.statusBadge);
         }
-        return sb.length() == 0 ? "AI 未评分" : sb.toString();
+        return sb.length() == 0 ? "AI 未检测" : sb.toString();
     }
 }

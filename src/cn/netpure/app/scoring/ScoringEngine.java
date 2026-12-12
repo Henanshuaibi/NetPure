@@ -9,8 +9,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Deterministic, pure-network IP purity & AI compatibility scoring engine (v1.1.0).
- * Local phone timezone/locale/SIM are NEVER deducted from network IP purity scores.
+ * Pure fact-based network & third-party risk aggregator (v2.0.0).
+ * Zero subjective author-invented 0-100 scores: every indicator comes straight
+ * from named third-party risk databases and live protocol/endpoint probes.
  */
 public final class ScoringEngine {
 
@@ -28,14 +29,25 @@ public final class ScoringEngine {
             "CN", "HK", "MO", "RU", "BY", "KP", "IR", "CU", "SY"
     ));
 
+    private static final class RiskTally {
+        int passed;
+        int failed;
+        int total;
+    }
+
     public static void evaluate(ScanModels.ScanReport report) {
         if (report == null) {
             return;
         }
         report.scoreDeductions.clear();
         report.sharedRiskEvidence.clear();
+        report.riskCheckRows.clear();
         report.diagnosisItems.clear();
         report.completenessPercent = computeCompleteness(report);
+        report.purityScore = null;
+        report.riskChecksPassed = 0;
+        report.riskChecksFailed = 0;
+        report.riskChecksTotal = 0;
 
         ScanModels.EgressResult eg = report.egress;
         ScanModels.PurityResult pu = report.purity;
@@ -44,13 +56,12 @@ public final class ScoringEngine {
         boolean missingCorePurity = (pu == null) || (!pu.skippedIpv6Only && !pu.hasAnyCoreEvidence);
 
         if (missingPrimary || missingCorePurity) {
-            report.purityScore = null;
-            report.purityGrade = missingPrimary ? "无法连接" : "数据不足";
-            report.nodeArchetype = missingPrimary ? "无公网出口" : "核心风控库不可达";
+            report.purityGrade = missingPrimary ? "无法连接" : "风控源不可达";
+            report.nodeArchetype = missingPrimary ? "无公网出口" : "缺少第三方风控数据";
             report.sharedRiskLevel = "UNKNOWN";
-            report.sharedRiskEvidence.add(missingPrimary ? "未获取到公网出口 IP，跳过风控评级" : "核心风控库均不可达，无法可靠评分");
+            report.sharedRiskEvidence.add(missingPrimary ? "未获取到公网出口 IP" : "第三方风控库均未返回数据");
         } else {
-            scorePurity(report, eg, pu);
+            analyzePurityFacts(report, eg, pu);
         }
 
         evaluateAiServices(report);
@@ -75,215 +86,165 @@ public final class ScoringEngine {
         return low.contains("vpn") || low.contains("tor") || low.contains("proxy") || low.contains("compromised");
     }
 
-    private static void scorePurity(ScanModels.ScanReport report, ScanModels.EgressResult eg, ScanModels.PurityResult pu) {
-        int maxCap = pu.skippedIpv6Only ? 85 : 100;
-        int abusePenalty = 0;
-
-        if (pu.skippedIpv6Only) {
-            report.scoreDeductions.add("仅 IPv6 出口：跳过 IPv4 黑名单维度，总分上限 85");
+    private static RiskTally tallyThirdPartyChecks(ScanModels.PurityResult pu, ScanModels.EgressResult eg,
+                                                   List<String> rowsOut, List<String> evidenceOut) {
+        RiskTally t = new RiskTally();
+        if (pu == null) {
+            return t;
         }
 
-        // === A. Real Web Anti-Abuse, Fraud Score & Shared Proxy Risk (Core weight, cap -68) ===
+        // 1. IPPure official fraudScore (0-100)
         if (pu.ippureOk && pu.ippureFraudScore >= 0) {
-            if (pu.ippureFraudScore >= 75) {
-                abusePenalty += 28;
-                report.scoreDeductions.add("IPPure 欺诈分极高：" + pu.ippureFraudScore + "/100（-28）");
-                report.sharedRiskEvidence.add("IPPure fraudScore=" + pu.ippureFraudScore + "（极高风险/高度滥用）");
-            } else if (pu.ippureFraudScore >= 50) {
-                abusePenalty += 20;
-                report.scoreDeductions.add("IPPure 欺诈分偏高：" + pu.ippureFraudScore + "/100（-20）");
-                report.sharedRiskEvidence.add("IPPure fraudScore=" + pu.ippureFraudScore + "（高风险）");
-            } else if (pu.ippureFraudScore >= 30) {
-                abusePenalty += 12;
-                report.scoreDeductions.add("IPPure 欺诈分中等：" + pu.ippureFraudScore + "/100（-12）");
-                report.sharedRiskEvidence.add("IPPure fraudScore=" + pu.ippureFraudScore + "（中度风险）");
-            } else if (pu.ippureFraudScore >= 15) {
-                abusePenalty += 5;
-                report.scoreDeductions.add("IPPure 欺诈分轻度偏高：" + pu.ippureFraudScore + "/100（-5）");
-                report.sharedRiskEvidence.add("IPPure fraudScore=" + pu.ippureFraudScore + "（轻度风险）");
-            } else {
-                report.sharedRiskEvidence.add("IPPure 欺诈分 " + pu.ippureFraudScore + "/100（纯净）");
-            }
+            t.total++;
+            boolean pass = pu.ippureFraudScore < 30;
+            if (pass) t.passed++; else t.failed++;
+            String row = (pass ? "[绿] " : "[红] ") + "IPPure 欺诈分: " + pu.ippureFraudScore + "/100"
+                    + " (住宅=" + pu.ippureResidential + ", 广播=" + pu.ippureBroadcast + ")";
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
         }
 
-        boolean proxyFlaggedByPc = pu.proxyCheckOk && (pu.proxyCheckProxy || isProxyTypeFlagged(pu.proxyCheckType));
+        // 2. ProxyCheck v2 official proxy/risk/devices
         if (pu.proxyCheckOk) {
-            if (proxyFlaggedByPc) {
-                abusePenalty += 22;
-                report.scoreDeductions.add("ProxyCheck 识别为代理/VPN（type=" + pu.proxyCheckType + "，-22）");
-                report.sharedRiskEvidence.add("ProxyCheck 命中代理库（" + pu.proxyCheckType + ", risk=" + pu.proxyCheckRisk + "）");
-            }
-            if (pu.proxyCheckRisk >= 66) {
-                abusePenalty += 12;
-                report.scoreDeductions.add("ProxyCheck 风险分极高：" + pu.proxyCheckRisk + "/100（-12）");
-            } else if (pu.proxyCheckRisk >= 33) {
-                abusePenalty += 6;
-                report.scoreDeductions.add("ProxyCheck 风险分偏高：" + pu.proxyCheckRisk + "/100（-6）");
-            }
-            if (pu.proxyCheckDevicesIp >= 3 || pu.proxyCheckDevicesSubnet >= 20) {
-                abusePenalty += 8;
-                report.scoreDeductions.add("ProxyCheck 观测到高并发共享设备（同IP:" + pu.proxyCheckDevicesIp
-                        + " / 同段:" + pu.proxyCheckDevicesSubnet + "，-8）");
-                report.sharedRiskEvidence.add("同IP/同段观测到多人共享代理设备（" + pu.proxyCheckDevicesIp + "/" + pu.proxyCheckDevicesSubnet + "）");
-            } else if (!proxyFlaggedByPc && pu.proxyCheckRisk >= 0 && pu.proxyCheckRisk < 20) {
-                report.sharedRiskEvidence.add("ProxyCheck 干净（proxy=no, risk=" + pu.proxyCheckRisk + "）");
-            }
+            t.total++;
+            boolean pcBad = pu.proxyCheckProxy
+                    || isProxyTypeFlagged(pu.proxyCheckType)
+                    || pu.proxyCheckRisk >= 33
+                    || pu.proxyCheckDevicesIp >= 3
+                    || pu.proxyCheckDevicesSubnet >= 20;
+            if (!pcBad) t.passed++; else t.failed++;
+            String row = (!pcBad ? "[绿] " : "[红] ") + "ProxyCheck v2: proxy=" + (pu.proxyCheckProxy ? "yes" : "no")
+                    + ", type=" + (pu.proxyCheckType.isEmpty() ? "--" : pu.proxyCheckType)
+                    + ", risk=" + pu.proxyCheckRisk + "/100, 设备(IP/段)="
+                    + pu.proxyCheckDevicesIp + "/" + pu.proxyCheckDevicesSubnet;
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
         }
 
+        // 3. IPInfo Blackbox (Y/N)
         if (pu.blackboxOk) {
-            if (pu.blackboxFlagged) {
-                abusePenalty += 14;
-                report.scoreDeductions.add("IPInfo Blackbox 标记为公开代理/滥用出口（-14）");
-                report.sharedRiskEvidence.add("Blackbox 代理/滥用库命中（Y）");
-            } else {
-                report.sharedRiskEvidence.add("Blackbox 未命中（N）");
-            }
+            t.total++;
+            boolean pass = !pu.blackboxFlagged;
+            if (pass) t.passed++; else t.failed++;
+            String row = (pass ? "[绿] " : "[红] ") + "IPInfo Blackbox: "
+                    + (pu.blackboxFlagged ? "Y（命中代理/滥用库）" : "N（未命中）");
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
         }
 
-        if (pu.sfsOk && pu.sfsAppears) {
-            int sfsPen = pu.sfsFrequency >= 10 ? 14 : 7;
-            abusePenalty += sfsPen;
-            report.scoreDeductions.add("StopForumSpam 垃圾滥用库命中（频次 " + pu.sfsFrequency + "，-" + sfsPen + "）");
-            report.sharedRiskEvidence.add("StopForumSpam 命中（频次 " + pu.sfsFrequency + "）");
+        // 4. StopForumSpam
+        if (pu.sfsOk) {
+            t.total++;
+            boolean pass = !pu.sfsAppears;
+            if (pass) t.passed++; else t.failed++;
+            String row = (pass ? "[绿] " : "[红] ") + "StopForumSpam: "
+                    + (pu.sfsAppears ? ("命中（举报频次 " + pu.sfsFrequency + "）") : "0 次举报");
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
         }
 
+        // 5. Public DNSBL (5 lists via DoH)
+        if (!pu.skippedIpv6Only && pu.dnsblChecked > 0) {
+            t.total++;
+            boolean pass = pu.dnsblHits == 0;
+            if (pass) t.passed++; else t.failed++;
+            String row = (pass ? "[绿] " : "[红] ") + "DNSBL 黑名单: " + pu.dnsblHits + "/" + pu.dnsblChecked + " 命中";
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
+        }
+
+        // 6. Live Google Search 429 / Sorry probe
         if (pu.googleCheckOk) {
-            if (pu.googleBlocked) {
-                abusePenalty += 18;
-                report.scoreDeductions.add(pu.googleStatusNote + "（典型高共享节点特征，-18）");
-                report.sharedRiskEvidence.add("Google Search 实时触发 429 / 人机验证（高并发共享）");
-            } else {
-                report.sharedRiskEvidence.add("Google Search 实时放行（无 429/验证码）");
-            }
+            t.total++;
+            boolean pass = !pu.googleBlocked;
+            if (pass) t.passed++; else t.failed++;
+            String row = (pass ? "[绿] " : "[红] ") + "Google 实测: " + pu.googleStatusNote;
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
         }
 
-        if (pu.dnsblHits > 0) {
-            int pen = Math.min(30, pu.dnsblHits * 12);
-            abusePenalty += pen;
-            report.scoreDeductions.add("公开 DNSBL 黑名单命中 " + pu.dnsblHits + " 条（-" + pen + "）");
-            report.sharedRiskEvidence.add("DNSBL 黑名单命中 " + pu.dnsblHits + "/" + Math.max(1, pu.dnsblChecked) + " 条");
-        } else if (pu.dnsblChecked > 0) {
-            report.sharedRiskEvidence.add("DNSBL 邮件黑名单 0/" + pu.dnsblChecked + " 命中");
+        // Fallback if none of the 6 responded but ip-api proxy/hosting responded
+        if (t.total == 0 && pu.ipApiOk) {
+            t.total++;
+            boolean pass = !pu.proxy;
+            if (pass) t.passed++; else t.failed++;
+            String row = (pass ? "[绿] " : "[红] ") + "ip-api: proxy=" + pu.proxy + ", hosting=" + pu.hosting;
+            if (rowsOut != null) rowsOut.add(row);
+            if (evidenceOut != null) evidenceOut.add(row);
         }
 
-        if (pu.proxy && !proxyFlaggedByPc) {
-            abusePenalty += 16;
-            report.scoreDeductions.add("ip-api 标记为 Proxy/代理节点（-16）");
-            report.sharedRiskEvidence.add("ip-api proxy=true");
+        // Also record WARP / ip-api proxy facts when triggered
+        if (eg != null && ("on".equalsIgnoreCase(eg.warp) || "plus".equalsIgnoreCase(eg.warp))) {
+            if (evidenceOut != null) evidenceOut.add("[红] Cloudflare WARP 公共共享出口");
         }
+        if (pu.ipApiOk && pu.proxy && evidenceOut != null) {
+            evidenceOut.add("[红] ip-api 标记 proxy=true");
+        }
+        return t;
+    }
+
+    private static void analyzePurityFacts(ScanModels.ScanReport report, ScanModels.EgressResult eg, ScanModels.PurityResult pu) {
+        RiskTally tally = tallyThirdPartyChecks(pu, eg, report.riskCheckRows, report.sharedRiskEvidence);
+        report.riskChecksPassed = tally.passed;
+        report.riskChecksFailed = tally.failed;
+        report.riskChecksTotal = tally.total;
 
         boolean warp = "on".equalsIgnoreCase(eg.warp) || "plus".equalsIgnoreCase(eg.warp);
-        if (warp) {
-            abusePenalty += 12;
-            report.scoreDeductions.add("检测到 Cloudflare WARP 共享出口（-12）");
-            report.sharedRiskEvidence.add("Cloudflare WARP 公共出口（高并发共享）");
-        }
-
-        int cappedAbusePenalty = Math.min(68, abusePenalty);
-        int score = maxCap - cappedAbusePenalty;
-
-        // === B. Static IP Type & Route Quality (Separates native residential 92-100 from clean VPS 76-86) ===
-        boolean hasVpsClues = !pu.matchedPtrKeywords.isEmpty() || pu.companyAsnMismatch;
-        if (pu.hosting && !pu.ippureResidential) {
-            score -= 20;
-            report.scoreDeductions.add("标准数据中心/机房段 IP（非家庭宽带，-20）");
-        } else if (hasVpsClues) {
-            score -= 14;
-            String why = !pu.matchedPtrKeywords.isEmpty()
-                    ? ("PTR 含机房词 " + pu.matchedPtrKeywords)
-                    : ("租用公司 " + pu.companyName + " 与 ASN 不同");
-            report.scoreDeductions.add("租用 ISP 段的 VPS（" + why + "，非真家宽 -14）");
-        }
-
-        if (pu.ippureBroadcast || eg.geoConflict) {
-            score -= 8;
-            report.scoreDeductions.add("检测到广播 IP 或多库国家归属冲突（-8）");
-        }
-
-        if ("LEAK".equals(report.dns.leakStatus)) {
-            score -= 12;
-            report.scoreDeductions.add("检测到跨区 DNS 泄漏：" + report.dns.dnsIp + "（-12）");
-        }
-
         boolean drift = "DRIFT".equals(eg.consistencyStatus);
-        if (drift) {
-            score -= 10;
-            report.scoreDeductions.add("多源检测出现出口 IP 漂移 / 负载均衡（-10）");
-            report.sharedRiskEvidence.add("出口 IP 不一致（存在节点漂移/中转）");
-        }
+        boolean hasVpsClues = !pu.matchedPtrKeywords.isEmpty() || pu.companyAsnMismatch;
 
-        if (report.latency.totalCount > 0) {
-            if (report.latency.failCount > 0) {
-                score -= 8;
-                report.scoreDeductions.add("HTTPS 测速出现断流/失败 " + report.latency.failCount + "/" + report.latency.totalCount + " 次（-8）");
-            }
-            if (report.latency.avgMs > 1500) {
-                score -= 5;
-                report.scoreDeductions.add("平均 HTTPS 延迟偏高（" + report.latency.avgMs + "ms，-5）");
-            } else if (report.latency.avgMs > 800) {
-                score -= 2;
-                report.scoreDeductions.add("平均 HTTPS 延迟一般（" + report.latency.avgMs + "ms，-2）");
-            }
-        }
-
-        // NOTE: Local device timezone/locale/SIM are intentionally NOT deducted from network IP purity!
-        score = Math.max(0, Math.min(maxCap, score));
-        report.purityScore = score;
-
-        if (score >= 85) {
-            report.purityGrade = pu.skippedIpv6Only ? "高纯净·IPv6简化" : "高纯净";
-        } else if (score >= 65) {
-            report.purityGrade = pu.skippedIpv6Only ? "良好·IPv6简化" : "良好";
-        } else if (score >= 45) {
-            report.purityGrade = pu.skippedIpv6Only ? "一般·IPv6简化" : "一般（有瑕疵/轻度共享）";
-        } else {
-            report.purityGrade = pu.skippedIpv6Only ? "较差·IPv6简化" : "较差（高风险/高度共享）";
-        }
-
-        // Shared / Abuse risk level based strictly on real abuse/shared signals
-        boolean highAbuse = pu.dnsblHits >= 1
-                || proxyFlaggedByPc
-                || pu.blackboxFlagged
-                || pu.googleBlocked
-                || pu.ippureFraudScore >= 50
-                || pu.proxyCheckRisk >= 66
-                || (pu.sfsAppears && pu.sfsFrequency >= 5)
-                || pu.proxy
-                || warp
-                || pu.proxyCheckDevicesIp >= 3
-                || pu.proxyCheckDevicesSubnet >= 20;
-
-        boolean medAbuse = pu.ippureFraudScore >= 20
-                || pu.proxyCheckRisk >= 25
-                || pu.sfsAppears
-                || drift
-                || (pu.hosting && !pu.ippureResidential);
-
-        if (highAbuse) {
-            report.sharedRiskLevel = "HIGH";
-        } else if (medAbuse) {
+        // Objective fact summary grade (zero invented 0-100 score!)
+        if (tally.total == 0) {
+            report.purityGrade = pu.skippedIpv6Only ? "纯 IPv6（无 IPv4 风控库）" : "风控源超时";
+            report.sharedRiskLevel = "UNKNOWN";
+        } else if (tally.failed == 0 && !warp && !pu.proxy) {
+            report.purityGrade = tally.passed + "/" + tally.total + " 权威风控全绿";
+            report.sharedRiskLevel = (drift || (pu.hosting && !pu.ippureResidential)) ? "MED" : "LOW";
+        } else if (tally.failed == 1 && !pu.googleBlocked && !pu.blackboxFlagged && pu.dnsblHits == 0 && !pu.proxyCheckProxy) {
+            report.purityGrade = tally.passed + "/" + tally.total + " 绿（1 项轻度告警）";
             report.sharedRiskLevel = "MED";
         } else {
-            report.sharedRiskLevel = "LOW";
+            report.purityGrade = tally.failed + "/" + tally.total + " 项风控标红";
+            report.sharedRiskLevel = "HIGH";
         }
 
-        // Honest, accurate Node Archetype
+        // Objective IP attribute classification (facts only, not a score)
         if (pu.skippedIpv6Only) {
             report.nodeArchetype = "纯 IPv6 出口";
-        } else if (highAbuse) {
-            report.nodeArchetype = "高风险共享 / 代理节点";
+        } else if (warp) {
+            report.nodeArchetype = "Cloudflare WARP 共享出口";
+        } else if (pu.proxyCheckProxy || pu.blackboxFlagged || pu.proxy) {
+            report.nodeArchetype = "已收录代理 / VPN 出口";
         } else if (!pu.hosting && hasVpsClues) {
-            report.nodeArchetype = "LOW".equals(report.sharedRiskLevel)
-                    ? "独享优质 VPS（租用 ISP 段）"
-                    : "伪装家宽 VPS（轻中风险）";
+            report.nodeArchetype = "ISP 段租用 VPS（PTR/公司暴露）";
         } else if (pu.hosting) {
-            report.nodeArchetype = "LOW".equals(report.sharedRiskLevel)
-                    ? "干净机房 VPS"
-                    : "数据中心 / 机房节点";
+            report.nodeArchetype = "数据中心 / 机房 IP";
         } else if (pu.mobile) {
-            report.nodeArchetype = "疑似移动蜂窝原生";
+            report.nodeArchetype = "移动蜂窝网络 IP";
+        } else if (pu.ippureOk && pu.ippureResidential) {
+            report.nodeArchetype = "原生住宅 / 商宽 ISP";
         } else {
-            report.nodeArchetype = "疑似原生家宽 / ISP";
+            report.nodeArchetype = "常规 ISP 出口";
+        }
+
+        // Record factual notes into scoreDeductions (reused as factual alert bullets)
+        if (!pu.matchedPtrKeywords.isEmpty()) {
+            report.scoreDeductions.add("PTR 含机房关键词 " + pu.matchedPtrKeywords + "（" + pu.ptrHostname + "）");
+        }
+        if (pu.companyAsnMismatch) {
+            report.scoreDeductions.add("租用公司 (" + pu.companyName + ") 与 ASN (" + pu.asn + ") 不同");
+        }
+        if (pu.ippureBroadcast || eg.geoConflict) {
+            report.scoreDeductions.add("检测到广播 IP 或多库国家冲突");
+        }
+        if ("LEAK".equals(report.dns.leakStatus)) {
+            report.scoreDeductions.add("DNS 跨区泄漏：" + report.dns.dnsIp + "（" + report.dns.dnsGeo + "）");
+        }
+        if (drift) {
+            report.scoreDeductions.add("国际出口 IP 漂移：" + eg.uniqueIntlIps);
+        }
+        if (report.latency.failCount > 0) {
+            report.scoreDeductions.add("HTTPS 测速失败 " + report.latency.failCount + "/" + report.latency.totalCount + " 次");
         }
     }
 
@@ -326,133 +287,85 @@ public final class ScoringEngine {
             }
 
             if (ai.isSplitRouted) {
-                ai.reasons.add("检测到独立分流规则生效" + (!effCc.isEmpty() ? "（实际出口 " + effCc + "）" : ""));
+                ai.reasons.add("独立分流生效" + (!effCc.isEmpty() ? "（实际出口 " + effCc + " / " + effIp + "）" : ""));
             }
+
+            // Pick raw risk tally on effective exit IP
+            ScanModels.PurityResult refPurity = report.purity;
+            if (ai.isSplitRouted && ai.splitPurity != null && ai.splitPurity.hasAnyCoreEvidence) {
+                refPurity = ai.splitPurity;
+            }
+            RiskTally refTally = tallyThirdPartyChecks(refPurity, ai.isSplitRouted ? null : report.egress, null, null);
+            ai.effectiveRiskFails = refTally.failed;
+            ai.effectiveRiskTotal = refTally.total;
 
             if (unsupportedCountry) {
-                ai.score = Math.min(20, ai.apiReachable ? 20 : 10);
+                ai.statusBadge = "地区不支持";
                 ai.ratingLabel = "地区不支持";
-                ai.reasons.add("实际出口地区 (" + effCc + ") 不在官方支持列表");
+                ai.score = 0;
+                ai.reasons.add("官方地区限制：当前出口 " + effCc + " 不在支持列表");
                 continue;
             }
 
-            if (ai.geoBlockedByEndpoint || (!ai.webReachable && !ai.apiReachable)) {
-                ai.score = ai.geoBlockedByEndpoint ? 18 : 12;
-                ai.ratingLabel = ai.geoBlockedByEndpoint ? "端点地区受限" : "端点不可达";
-                ai.reasons.add(ai.endpointNote.isEmpty() ? "Web 与 API 端点均受限或超时" : ai.endpointNote);
+            if (ai.geoBlockedByEndpoint) {
+                ai.statusBadge = "端点拦截";
+                ai.ratingLabel = "端点拦截";
+                ai.score = 0;
+                ai.reasons.add(ai.endpointNote.isEmpty() ? "API 端点返回地区拦截" : ai.endpointNote);
                 continue;
             }
 
-            ScanModels.PurityResult refPurity = report.purity;
-            if (ai.isSplitRouted) {
-                if (ai.splitPurity != null && ai.splitPurity.hasAnyCoreEvidence) {
-                    refPurity = ai.splitPurity;
-                } else if (!"Gemini".equalsIgnoreCase(name)) {
-                    ai.reasons.add("分流出口纯净度未单独获取，参考主节点特征");
-                } else {
-                    ai.reasons.add("Gemini 端点直连/分流可达（未暴露独立 trace IP）");
-                }
+            if (!ai.webReachable && !ai.apiReachable) {
+                ai.statusBadge = "不可达";
+                ai.ratingLabel = "不可达";
+                ai.score = 0;
+                ai.reasons.add("Web 与 API 端点均连接失败或超时");
+                continue;
             }
 
-            int basePenalty = computeBaseNetworkPenalty(report, refPurity);
-            double mult = "Claude".equalsIgnoreCase(name) ? 1.25 : ("GPT".equalsIgnoreCase(name) ? 1.0 : 0.75);
-            int score = 100 - (int) Math.round(basePenalty * mult);
-
-            if (refPurity != null && refPurity.skippedIpv6Only) {
-                score = Math.min(score, 85);
+            // Reachable in supported region — report pure third-party risk counts + endpoint facts!
+            ai.reasons.add("地区支持：" + (effCc.isEmpty() ? "分流可达" : effCc));
+            ai.reasons.add("端点实测：Web HTTP " + ai.webHttpCode + " (" + ai.webLatencyMs + "ms) / API HTTP "
+                    + ai.apiHttpCode + " (" + ai.apiLatencyMs + "ms)");
+            if (refTally.total > 0) {
+                ai.reasons.add("第三方风控：" + refTally.passed + "/" + refTally.total + " 绿灯"
+                        + (refTally.failed > 0 ? "（" + refTally.failed + " 项标红）" : ""));
             }
-            if (report.purityScore == null && refPurity == report.purity) {
-                score = Math.min(score, 68);
-                ai.reasons.add("核心风控库数据不足，评分保守封顶");
+            if (refPurity != null && refPurity.ippureOk) {
+                ai.reasons.add("IPPure 欺诈分：" + refPurity.ippureFraudScore + "/100");
+            }
+            if (refPurity != null && refPurity.proxyCheckOk) {
+                ai.reasons.add("ProxyCheck：proxy=" + (refPurity.proxyCheckProxy ? "yes" : "no")
+                        + ", risk=" + refPurity.proxyCheckRisk + "/100");
+            }
+            if (refPurity != null && (!refPurity.matchedPtrKeywords.isEmpty() || refPurity.companyAsnMismatch || refPurity.hosting)) {
+                ai.reasons.add("IP 类型提示：非家庭宽带（" + (refPurity.hosting ? "数据中心机房" : "租用 ISP 段 VPS") + "）");
+            }
+            if ("LEAK".equals(report.dns.leakStatus)) {
+                ai.reasons.add("网络告警：存在跨区 DNS 泄漏");
+            }
+            if ("Claude".equalsIgnoreCase(name) && report.deviceEnv != null && report.deviceEnv.envMismatch) {
+                ai.reasons.add("端侧提醒：手机原生 App 可读系统时区/SIM，当前与出口国家不同");
             }
 
             if (!ai.apiReachable) {
-                score -= 18;
-                ai.reasons.add("API 端点不可达（" + ai.endpointNote + "）");
+                ai.statusBadge = "API异常";
+                ai.ratingLabel = "API异常";
+                ai.score = 1;
+            } else if (refTally.failed >= 2) {
+                ai.statusBadge = "可达·高风险";
+                ai.ratingLabel = "可达·高风险";
+                ai.score = 1;
+            } else if (refTally.failed == 1 || "LEAK".equals(report.dns.leakStatus)) {
+                ai.statusBadge = "可达·有告警";
+                ai.ratingLabel = "可达·有告警";
+                ai.score = 2;
             } else {
-                ai.reasons.add("API 端点可达（" + (ai.endpointNote.isEmpty() ? "HTTP " + ai.apiHttpCode : ai.endpointNote) + "）");
-            }
-            if (!ai.webReachable) {
-                score -= 10;
-                ai.reasons.add("Web 端点不可达或超时");
-            }
-            if (report.latency.totalCount > 0 && report.latency.avgMs > 1500) {
-                int latPen = "Claude".equalsIgnoreCase(name) ? 6 : 4;
-                score -= latPen;
-                ai.reasons.add("高延迟 (" + report.latency.avgMs + "ms) 易影响流式响应");
-            }
-
-            if (refPurity != null) {
-                if (refPurity.ippureOk && refPurity.ippureFraudScore >= 30) {
-                    ai.reasons.add("IPPure 欺诈分偏高（" + refPurity.ippureFraudScore + "/100）");
-                }
-                if (refPurity.proxyCheckOk && (refPurity.proxyCheckProxy || refPurity.proxyCheckRisk >= 50)) {
-                    ai.reasons.add("ProxyCheck 风险预警（proxy=" + refPurity.proxyCheckProxy + ", risk=" + refPurity.proxyCheckRisk + "）");
-                }
-                if (refPurity.googleBlocked) {
-                    ai.reasons.add("出口已触发 Google 429/验证码，表明高并发共享严重");
-                }
-                if (refPurity.dnsblHits > 0) {
-                    ai.reasons.add("IP 命中 " + refPurity.dnsblHits + " 条公开黑名单");
-                }
-                if (refPurity.hosting && !refPurity.ippureResidential) {
-                    ai.reasons.add("数据中心机房 IP（严风控场景略逊于原生住宅）");
-                } else if (!refPurity.matchedPtrKeywords.isEmpty() || refPurity.companyAsnMismatch) {
-                    ai.reasons.add("租用 ISP 段的独享 VPS（风控干净但 PTR 可看出非家用宽带）");
-                }
-            }
-            if ("LEAK".equals(report.dns.leakStatus)) {
-                ai.reasons.add("存在跨区 DNS 泄漏，建议开启远程 DNS 接管");
-            }
-            // Informational note only (zero score deduction!)
-            if ("Claude".equalsIgnoreCase(name) && report.deviceEnv != null && report.deviceEnv.envMismatch) {
-                ai.reasons.add("提示（不扣分）：手机原生 App 会读取系统时区/SIM，当前与出口国家不同");
-            }
-
-            ai.score = Math.max(0, Math.min(100, score));
-            if (ai.score >= 85) {
-                ai.ratingLabel = "强烈推荐";
-            } else if (ai.score >= 65) {
-                ai.ratingLabel = "可用";
-            } else if (ai.score >= 45) {
-                ai.ratingLabel = "谨慎使用";
-            } else {
-                ai.ratingLabel = "不推荐";
+                ai.statusBadge = "可达·风控全绿";
+                ai.ratingLabel = "可达·风控全绿";
+                ai.score = 3;
             }
         }
-    }
-
-    private static int computeBaseNetworkPenalty(ScanModels.ScanReport report, ScanModels.PurityResult pu) {
-        int abuse = 0;
-        int staticPen = 0;
-        if (pu != null && pu.hasAnyCoreEvidence) {
-            if (pu.ippureOk && pu.ippureFraudScore >= 0) {
-                if (pu.ippureFraudScore >= 75) abuse += 28;
-                else if (pu.ippureFraudScore >= 50) abuse += 20;
-                else if (pu.ippureFraudScore >= 30) abuse += 12;
-                else if (pu.ippureFraudScore >= 15) abuse += 5;
-            }
-            boolean pcFlag = pu.proxyCheckOk && (pu.proxyCheckProxy || isProxyTypeFlagged(pu.proxyCheckType));
-            if (pcFlag) abuse += 22;
-            if (pu.proxyCheckRisk >= 66) abuse += 12;
-            else if (pu.proxyCheckRisk >= 33) abuse += 6;
-            if (pu.proxyCheckDevicesIp >= 3 || pu.proxyCheckDevicesSubnet >= 20) abuse += 8;
-            if (pu.blackboxFlagged) abuse += 14;
-            if (pu.sfsAppears) abuse += (pu.sfsFrequency >= 10 ? 14 : 7);
-            if (pu.googleBlocked) abuse += 18;
-            abuse += Math.min(30, pu.dnsblHits * 12);
-            if (pu.proxy && !pcFlag) abuse += 16;
-
-            boolean hasVpsClues = !pu.matchedPtrKeywords.isEmpty() || pu.companyAsnMismatch;
-            if (pu.hosting && !pu.ippureResidential) staticPen += 20;
-            else if (hasVpsClues) staticPen += 14;
-            if (pu.ippureBroadcast) staticPen += 8;
-        }
-        if ("on".equalsIgnoreCase(report.egress.warp) || "plus".equalsIgnoreCase(report.egress.warp)) abuse += 12;
-        if ("LEAK".equals(report.dns.leakStatus)) staticPen += 12;
-        if ("DRIFT".equals(report.egress.consistencyStatus)) staticPen += 10;
-        if (report.egress.geoConflict && (pu == null || !pu.ippureBroadcast)) staticPen += 8;
-        return Math.min(68, abuse) + staticPen;
     }
 
     private static void buildDiagnosis(ScanModels.ScanReport report) {
@@ -463,60 +376,53 @@ public final class ScoringEngine {
         }
         ScanModels.PurityResult pu = report.purity;
         if (pu.googleBlocked) {
-            addDiag(items, "HIGH", "Google 实时风控拦截（典型万人骑共享节点）",
-                    pu.googleStatusNote + "，说明同 IP 并发请求极高或已有大量风控记录。");
+            addDiag(items, "HIGH", "Google 搜索实时拦截（万人骑共享强信号）", pu.googleStatusNote);
         }
-        if ((pu.ippureOk && pu.ippureFraudScore >= 50) || (pu.proxyCheckOk && (pu.proxyCheckProxy || pu.proxyCheckRisk >= 66)) || pu.blackboxFlagged) {
-            addDiag(items, "HIGH", "多风控库识别为高风险 / 共享代理 IP",
-                    "IPPure 欺诈分=" + pu.ippureFraudScore + "，ProxyCheck proxy=" + pu.proxyCheckProxy
-                            + " (risk=" + pu.proxyCheckRisk + ")，Blackbox=" + (pu.blackboxFlagged ? "Y" : "N") + "。");
+        if ((pu.ippureOk && pu.ippureFraudScore >= 30)
+                || (pu.proxyCheckOk && (pu.proxyCheckProxy || pu.proxyCheckRisk >= 33))
+                || pu.blackboxFlagged
+                || pu.sfsAppears) {
+            addDiag(items, "HIGH", "第三方反滥用/代理库命中告警",
+                    "IPPure=" + (pu.ippureOk ? pu.ippureFraudScore + "/100" : "--")
+                            + " · ProxyCheck=" + (pu.proxyCheckOk ? ("proxy=" + pu.proxyCheckProxy + ", risk=" + pu.proxyCheckRisk) : "--")
+                            + " · Blackbox=" + (pu.blackboxOk ? (pu.blackboxFlagged ? "Y" : "N") : "--")
+                            + " · StopForumSpam=" + (pu.sfsOk ? pu.sfsFrequency : "--"));
         }
         if ("LEAK".equals(report.dns.leakStatus)) {
             addDiag(items, "HIGH", "检测到 DNS 跨区泄漏",
-                    "当前 DNS 出口为 " + report.dns.dnsIp + "（" + report.dns.dnsGeo + "），与代理出口 "
-                            + report.egress.countryCode + " 不一致，建议开启远程 DNS / DoH 接管。");
+                    "权威 DNS 出口为 " + report.dns.dnsIp + "（" + report.dns.dnsGeo + "），与代理出口 "
+                            + report.egress.countryCode + " 不一致。");
         }
         if (pu.dnsblHits > 0) {
-            addDiag(items, "HIGH", "出口 IP 已被公开黑名单收录",
-                    "命中 " + pu.dnsblHits + " 条 DNSBL，历史存在滥用或高并发共享。");
+            addDiag(items, "HIGH", "DNSBL 黑名单命中 " + pu.dnsblHits + "/" + pu.dnsblChecked,
+                    "该 IP 被公开反滥用黑名单收录。");
         }
         if (!pu.hosting && (!pu.matchedPtrKeywords.isEmpty() || pu.companyAsnMismatch)) {
-            if ("LOW".equals(report.sharedRiskLevel)) {
-                addDiag(items, "OK", "高质量独享 VPS（挂在 ISP 段下）",
-                        "虽然 PTR (" + pu.ptrHostname + ") 暴露了 VPS 属性，但各大风控/欺诈库和 Google 均评为极低风险，明显干净于普通共享机场。");
-            } else {
-                addDiag(items, "MED", "租用 ISP 段的 VPS（存在轻中度风控记录）",
-                        "PTR (" + pu.ptrHostname + ") 或租用公司 (" + pu.companyName + ") 偏离 ASN，且存在一定共享/滥用信号。");
-            }
+            addDiag(items, "MED", "IP 属性识别：租用 ISP 段的 VPS（非真家宽）",
+                    "PTR=" + pu.ptrHostname + (pu.companyName.isEmpty() ? "" : " · Company=" + pu.companyName)
+                            + " · ASN=" + pu.asn + "。");
+        } else if (pu.hosting) {
+            addDiag(items, "LOW", "IP 属性识别：数据中心机房段",
+                    "ip-api 标记为 hosting=true（" + pu.isp + "）。");
         }
         if ("DRIFT".equals(report.egress.consistencyStatus)) {
-            addDiag(items, "MED", "多源出口 IP 漂移",
-                    "多个国际检测接口返回不同出口 IP，说明背后存在多出口负载均衡或动态转发。");
+            addDiag(items, "MED", "国际多源出口 IP 不一致",
+                    "检测到的国际出口 IP：" + report.egress.uniqueIntlIps);
         } else if ("SPLIT_CN".equals(report.egress.consistencyStatus)) {
-            addDiag(items, "OK", "国内外分流规则生效",
-                    "国际接口走海外节点，国内接口直连国内 IP，分流配置正常。");
+            addDiag(items, "OK", "国内外分流生效",
+                    "国际源走海外节点，国内源直连国内 IP。");
         }
         if (report.latency.failCount > 0 || report.latency.avgMs > 1500) {
-            addDiag(items, "LOW", "隧道延迟偏高或存在断流",
-                    "3 次独立 HTTPS 探测平均 " + report.latency.avgMs + "ms（失败 " + report.latency.failCount + " 次）。");
+            addDiag(items, "LOW", "延迟偏高或存在断流",
+                    "3 次独立 HTTPS TTFB 平均 " + report.latency.avgMs + "ms，失败 " + report.latency.failCount + " 次。");
         }
         if (report.deviceEnv != null && report.deviceEnv.envMismatch && !report.deviceEnv.mismatchNotes.isEmpty()) {
-            addDiag(items, "LOW", "端侧环境参考提醒（不扣网络分）",
-                    String.join("；", report.deviceEnv.mismatchNotes) + "。该项不影响网络纯净度评分，仅提示原生 App 可能会读取本地系统区域。");
+            addDiag(items, "LOW", "手机端侧环境提醒（纯参考）",
+                    String.join("；", report.deviceEnv.mismatchNotes));
         }
-
-        ScanModels.AiServiceResult bestAi = null;
-        for (ScanModels.AiServiceResult ai : report.aiServices) {
-            if (bestAi == null || ai.score > bestAi.score) {
-                bestAi = ai;
-            }
-        }
-        if (bestAi != null && bestAi.score >= 65) {
-            addDiag(items, "OK", "AI 适配最佳：" + bestAi.serviceName + "（" + bestAi.score + "分 · " + bestAi.ratingLabel + "）",
-                    String.join("；", bestAi.reasons));
-        }
-        if (items.isEmpty()) {
-            addDiag(items, "OK", "网络节点纯净健康", "未发现黑名单、欺诈高分、Google 拦截或 DNS 泄漏。");
+        if (report.riskChecksTotal > 0 && report.riskChecksFailed == 0) {
+            addDiag(items, "OK", "第三方风控库 " + report.riskChecksPassed + "/" + report.riskChecksTotal + " 全部绿灯",
+                    "IPPure、ProxyCheck、Blackbox、StopForumSpam、DNSBL、Google 实测均未命中高风险告警。");
         }
     }
 

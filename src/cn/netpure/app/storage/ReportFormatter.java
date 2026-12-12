@@ -7,7 +7,7 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * Formats a complete deep text report with optional IPv4/IPv6 privacy masking.
+ * Formats a pure raw-fact deep report with optional IPv4/IPv6 privacy masking (zero invented scores).
  */
 public final class ReportFormatter {
 
@@ -44,14 +44,14 @@ public final class ReportFormatter {
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
         String timeStr = r.timestampMs > 0 ? fmt.format(new Date(r.timestampMs)) : "--";
 
-        sb.append("=== NetPure 净脉 · 深度网络体检报告 ===\n");
+        sb.append("=== NetPure 净脉 · 纯原值深度网络体检报告 ===\n");
         if (!r.nodeNote.isEmpty()) {
             sb.append("节点备注: ").append(r.nodeNote).append('\n');
         }
         sb.append("体检时间: ").append(timeStr).append(" | 完整度: ").append(r.completenessPercent).append("%\n");
-        sb.append("纯净度总分: ").append(r.purityScore == null ? "--" : r.purityScore + " / 100")
+        sb.append("权威风控实测: ").append(r.riskChecksTotal > 0 ? (r.riskChecksPassed + "/" + r.riskChecksTotal + " 项绿灯") : "--")
                 .append(" (").append(r.purityGrade).append(")\n");
-        sb.append("节点画像: ").append(r.nodeArchetype).append(" | 共享/滥用风险: ").append(riskLabel(r.sharedRiskLevel)).append('\n');
+        sb.append("IP 事实属性: ").append(r.nodeArchetype).append(" | 风险等级: ").append(riskLabel(r.sharedRiskLevel)).append('\n');
 
         ScanModels.EgressResult eg = r.egress;
         sb.append("主出口 IP: ").append(displayIp(eg.primaryIp, masked))
@@ -62,9 +62,15 @@ public final class ReportFormatter {
         }
         sb.append('\n');
 
-        sb.append("[AI 服务兼容性指数]\n");
+        sb.append("[第三方权威风控原始结果]\n");
+        for (String row : r.riskCheckRows) {
+            sb.append("- ").append(row).append('\n');
+        }
+        sb.append('\n');
+
+        sb.append("[Claude / GPT / Gemini 实测状态]\n");
         for (ScanModels.AiServiceResult ai : r.aiServices) {
-            sb.append("- ").append(ai.serviceName).append(": ").append(ai.score).append("分 (").append(ai.ratingLabel).append(")");
+            sb.append("- ").append(ai.serviceName).append(": ").append(ai.statusBadge);
             if (ai.isSplitRouted) {
                 sb.append(" [独立分流 ").append(displayIp(ai.effectiveIp, masked)).append(' ').append(ai.effectiveCountryCode).append(']');
             }
@@ -81,46 +87,26 @@ public final class ReportFormatter {
         }
         sb.append('\n');
 
-        sb.append("[深度综合研判]\n");
+        sb.append("[关键事实与预警]\n");
         for (ScanModels.DiagnosisItem d : r.diagnosisItems) {
             sb.append("- [").append(d.severity).append("] ").append(d.title).append("：").append(d.detail).append('\n');
         }
         sb.append('\n');
 
         ScanModels.PurityResult pu = r.purity;
-        sb.append("[IP 纯净度、反滥用与黑名单明细]\n");
+        sb.append("[IP 归属、PTR、RDAP 与黑名单明细]\n");
         sb.append("- 目标 IP: ").append(displayIp(pu.targetIp, masked)).append('\n');
-        if (pu.ippureOk) {
-            sb.append("- IPPure 欺诈分: ").append(pu.ippureFraudScore).append("/100")
-                    .append(" (住宅=").append(pu.ippureResidential)
-                    .append(", 广播=").append(pu.ippureBroadcast).append(")\n");
-        }
-        if (pu.proxyCheckOk) {
-            sb.append("- ProxyCheck v2: proxy=").append(pu.proxyCheckProxy)
-                    .append(", type=").append(pu.proxyCheckType)
-                    .append(", risk=").append(pu.proxyCheckRisk).append("/100")
-                    .append(", 观测活跃设备(IP/段)=").append(pu.proxyCheckDevicesIp).append('/').append(pu.proxyCheckDevicesSubnet).append('\n');
-        }
-        if (pu.blackboxOk) {
-            sb.append("- IPInfo Blackbox: ").append(pu.blackboxFlagged ? "Y (命中公开代理/滥用)" : "N (干净)").append('\n');
-        }
-        if (pu.sfsOk) {
-            sb.append("- StopForumSpam: ").append(pu.sfsAppears ? ("命中 频次=" + pu.sfsFrequency) : "0 命中 (干净)").append('\n');
-        }
-        if (pu.googleCheckOk) {
-            sb.append("- Google Search 实测: ").append(pu.googleStatusNote).append('\n');
-        }
         sb.append("- ip-api 标记: proxy=").append(pu.proxy).append(", hosting=").append(pu.hosting).append(", mobile=").append(pu.mobile).append('\n');
         if (!pu.ptrHostname.isEmpty()) {
             sb.append("- PTR 反向解析: ").append(masked ? maskPtr(pu.ptrHostname) : pu.ptrHostname);
             if (!pu.matchedPtrKeywords.isEmpty()) {
-                sb.append(" (命中机房词: ").append(pu.matchedPtrKeywords).append(')');
+                sb.append(" (含机房词: ").append(pu.matchedPtrKeywords).append(')');
             }
             sb.append('\n');
         }
         if (!pu.companyName.isEmpty()) {
             sb.append("- Company: ").append(pu.companyName)
-                    .append(pu.companyAsnMismatch ? " (与 ASN 偏离)" : "").append('\n');
+                    .append(pu.companyAsnMismatch ? " (与 ASN 不同)" : "").append('\n');
         }
         if (!pu.rdapName.isEmpty() || !pu.rdapCidr.isEmpty()) {
             sb.append("- RDAP: ").append(pu.rdapName).append(" · ").append(pu.rdapCidr).append('\n');
@@ -129,12 +115,6 @@ public final class ReportFormatter {
         for (ScanModels.DnsblItem b : pu.dnsblItems) {
             sb.append("  * ").append(b.label).append(": ").append(b.status)
                     .append(b.answer.isEmpty() ? "" : " (" + b.answer + ")").append('\n');
-        }
-        if (!r.scoreDeductions.isEmpty()) {
-            sb.append("- 扣分依据:\n");
-            for (String dec : r.scoreDeductions) {
-                sb.append("  * ").append(dec).append('\n');
-            }
         }
         sb.append('\n');
 
@@ -166,7 +146,7 @@ public final class ReportFormatter {
                 .append(" | 抖动: ").append(r.latency.jitterMs).append("ms")
                 .append(" | 失败: ").append(r.latency.failCount).append('/').append(r.latency.totalCount).append("\n\n");
 
-        sb.append("[手机本机端侧环境]\n");
+        sb.append("[手机本机端侧参考（不计入网络风控）]\n");
         sb.append("- VPN 隧道: ").append(r.deviceEnv.vpnActive ? "活跃 " + r.deviceEnv.vpnInterfaces : "未检测到活跃 VPN").append('\n');
         sb.append("- 时区/语言/SIM/基站: ").append(r.deviceEnv.timezoneId).append(" | ").append(r.deviceEnv.localeTag)
                 .append(" | SIM=").append(r.deviceEnv.simCountryIso)

@@ -271,7 +271,7 @@ public final class DashboardBinder {
     private LinearLayout buildAiSectionCard() {
         LinearLayout card = makeCardBox();
         TextView title = new TextView(ctx);
-        title.setText("AI 服务兼容性指数（点击卡片看端点明细）");
+        title.setText("Claude / GPT / Gemini 实时端点检测（点卡片看详情）");
         title.setTextColor(0xFFF8FAFC);
         title.setTextSize(14f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -314,9 +314,11 @@ public final class DashboardBinder {
         TextView tvScore = new TextView(ctx);
         tvScore.setText(scoreText);
         tvScore.setTextColor(color);
-        tvScore.setTextSize(20f);
+        tvScore.setTextSize(15.5f);
         tvScore.setTypeface(Typeface.DEFAULT_BOLD);
-        tvScore.setPadding(0, dp(2), 0, dp(2));
+        tvScore.setMaxLines(1);
+        tvScore.setEllipsize(TextUtils.TruncateAt.END);
+        tvScore.setPadding(0, dp(4), 0, dp(3));
 
         TextView tvRate = new TextView(ctx);
         tvRate.setText(rating);
@@ -484,12 +486,25 @@ public final class DashboardBinder {
 
     public void bindFinal(ScanModels.ScanReport r) {
         if (r == null) return;
-        scoreRing.setScore(r.purityScore, "IP纯净度");
+        scoreRing.setCheckSummary(r.riskChecksPassed, r.riskChecksTotal, "风控绿灯");
         gradeTv.setText(r.purityGrade);
-        archetypeTv.setText(r.nodeArchetype.isEmpty() ? "深度分析完成" : r.nodeArchetype);
+        archetypeTv.setText(r.nodeArchetype.isEmpty() ? "实测完成" : r.nodeArchetype);
 
-        styleBadge(riskBadgeTv, "共享风险: " + ReportFormatter.riskLabel(r.sharedRiskLevel), riskColor(r.sharedRiskLevel));
-        styleBadge(completenessTv, "完整度: " + r.completenessPercent + "%", 0xFF38BDF8);
+        String rawPill = r.purity.ippureOk
+                ? ("IPPure " + r.purity.ippureFraudScore + "/100")
+                : ("风险: " + ReportFormatter.riskLabel(r.sharedRiskLevel));
+        int rawPillColor = r.purity.ippureOk
+                ? (r.purity.ippureFraudScore >= 50 ? 0xFFEF4444 : (r.purity.ippureFraudScore >= 25 ? 0xFFF59E0B : 0xFF10B981))
+                : riskColor(r.sharedRiskLevel);
+        styleBadge(riskBadgeTv, rawPill, rawPillColor);
+
+        String pcPill = r.purity.proxyCheckOk
+                ? ("ProxyCheck " + r.purity.proxyCheckRisk + "/100")
+                : ("完整度 " + r.completenessPercent + "%");
+        int pcColor = r.purity.proxyCheckOk
+                ? ((r.purity.proxyCheckProxy || r.purity.proxyCheckRisk >= 50) ? 0xFFEF4444 : (r.purity.proxyCheckRisk >= 25 ? 0xFFF59E0B : 0xFF10B981))
+                : 0xFF38BDF8;
+        styleBadge(completenessTv, pcPill, pcColor);
 
         ScanModels.EgressResult eg = r.egress;
         String loc = (eg.countryCode + " " + eg.city).trim();
@@ -523,19 +538,36 @@ public final class DashboardBinder {
         aiRowLayout.removeAllViews();
         for (int i = 0; i < r.aiServices.size(); i++) {
             final ScanModels.AiServiceResult ai = r.aiServices.get(i);
-            int color = scoreColor(ai.score);
+            int color = aiStatusColor(ai);
+            String bigStatus = shortAiStatus(ai.statusBadge);
+            String line2 = "API " + (ai.apiHttpCode > 0 ? ai.apiHttpCode : "×")
+                    + (ai.apiLatencyMs > 0 ? "·" + ai.apiLatencyMs + "ms" : "");
             String sub = ai.isSplitRouted
                     ? ("分流 " + (ai.effectiveCountryCode.isEmpty() ? "可达" : ai.effectiveCountryCode))
-                    : (ai.traceColo.isEmpty() ? ("HTTP " + ai.apiHttpCode) : (ai.effectiveCountryCode + "·" + ai.traceColo));
-            LinearLayout tile = makeAiTile(ai.serviceName, ai.score + "分", ai.ratingLabel, sub, color, i > 0);
+                    : (ai.effectiveRiskTotal > 0 ? ("风控 " + ai.effectiveRiskFails + " 红") : (ai.effectiveCountryCode + " " + ai.traceColo).trim());
+            LinearLayout tile = makeAiTile(ai.serviceName, bigStatus, line2, sub, color, i > 0);
             tile.setOnClickListener(v -> showAiDetailDialog(ai));
             aiRowLayout.addView(tile);
         }
     }
 
+    private String shortAiStatus(String badge) {
+        if (badge == null || badge.isEmpty()) return "--";
+        if ("可达·风控全绿".equals(badge)) return "全绿可达";
+        if ("可达·有告警".equals(badge)) return "有告警";
+        if ("可达·高风险".equals(badge)) return "高风险";
+        return badge;
+    }
+
+    private int aiStatusColor(ScanModels.AiServiceResult ai) {
+        if ("可达·风控全绿".equals(ai.statusBadge)) return 0xFF10B981;
+        if ("可达·有告警".equals(ai.statusBadge)) return 0xFFF59E0B;
+        return 0xFFEF4444;
+    }
+
     private void showAiDetailDialog(ScanModels.AiServiceResult ai) {
         StringBuilder sb = new StringBuilder();
-        sb.append("综合推荐: ").append(ai.score).append("分 (").append(ai.ratingLabel).append(")\n");
+        sb.append("实测状态: ").append(ai.statusBadge).append('\n');
         sb.append("生效地区: ").append(ai.effectiveCountryCode.isEmpty() ? "未知" : ai.effectiveCountryCode);
         if (!ai.effectiveIp.isEmpty()) {
             sb.append(" | 生效 IP: ").append(ai.effectiveIp);
@@ -544,12 +576,12 @@ public final class DashboardBinder {
         sb.append("Web 端点: HTTP ").append(ai.webHttpCode).append(" (").append(ai.webLatencyMs).append("ms)\n");
         sb.append("API 端点: HTTP ").append(ai.apiHttpCode).append(" (").append(ai.apiLatencyMs).append("ms) · ")
                 .append(ai.endpointNote).append("\n\n");
-        sb.append("评估依据:\n");
+        sb.append("实测事实明细:\n");
         for (String reason : ai.reasons) {
             sb.append("• ").append(reason).append('\n');
         }
         if (ai.splitPurity != null && ai.splitPurity.hasAnyCoreEvidence) {
-            sb.append("\n分流出口 IP 纯净度复核:\n");
+            sb.append("\n分流出口 IP 第三方风控复核:\n");
             sb.append("• proxy=").append(ai.splitPurity.proxy)
                     .append(", hosting=").append(ai.splitPurity.hosting)
                     .append(", DNSBL=").append(ai.splitPurity.dnsblHits).append('/').append(ai.splitPurity.dnsblChecked).append('\n');
@@ -558,7 +590,7 @@ public final class DashboardBinder {
             }
         }
         new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle(ai.serviceName + " 深度兼容分析")
+                .setTitle(ai.serviceName + " 端点实测详情")
                 .setMessage(sb.toString())
                 .setPositiveButton("关闭", null)
                 .show();
@@ -652,10 +684,10 @@ public final class DashboardBinder {
                     + (b.answer.isEmpty() ? "" : " (" + b.answer + ")"), bc);
         }
         for (String dec : r.scoreDeductions) {
-            addDetailLine(purityCard.detailBox, "扣分项: " + dec, 0xFFFCA5A5);
+            addDetailLine(purityCard.detailBox, "属性/告警: " + dec, 0xFFF59E0B);
         }
         for (String ev : r.sharedRiskEvidence) {
-            addDetailLine(purityCard.detailBox, "风险依据: " + ev, 0xFF94A3B8);
+            addDetailLine(purityCard.detailBox, ev, ev.startsWith("[红]") ? 0xFFEF4444 : 0xFF94A3B8);
         }
 
         // 2. DNS card
@@ -733,11 +765,11 @@ public final class DashboardBinder {
         aiDetailCard.detailBox.removeAllViews();
         for (ScanModels.AiServiceResult ai : r.aiServices) {
             if (aiSum.length() > 0) aiSum.append(" · ");
-            aiSum.append(ai.serviceName).append(' ').append(ai.score).append("分");
-            addDetailLine(aiDetailCard.detailBox, ai.serviceName + " [" + ai.ratingLabel + "] "
+            aiSum.append(ai.serviceName).append(':').append(shortAiStatus(ai.statusBadge));
+            addDetailLine(aiDetailCard.detailBox, ai.serviceName + " [" + ai.statusBadge + "] "
                     + (ai.isSplitRouted ? "分流出口=" + ai.effectiveIp + "(" + ai.effectiveCountryCode + ") · " : "")
                     + "Web=" + ai.webHttpCode + "(" + ai.webLatencyMs + "ms) · API=" + ai.apiHttpCode + "(" + ai.apiLatencyMs + "ms)",
-                    scoreColor(ai.score));
+                    aiStatusColor(ai));
         }
         aiDetailCard.summaryTv.setText(aiSum.length() == 0 ? "等待评测..." : aiSum.toString());
     }
